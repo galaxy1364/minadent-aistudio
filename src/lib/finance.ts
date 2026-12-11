@@ -173,6 +173,54 @@ export function calcAllPatientBalances(
   return { byPatient, totalOutstanding }
 }
 
+export interface FinancialStandingDescriptor {
+  status: 'debtor' | 'credit' | 'settled'
+  amount: number
+  label: string
+  shortLabel: string
+}
+
+/**
+ * Single source of truth for displaying a patient's financial balance across
+ * Billing, PatientDetail, Treatments, and Drawers so overpayments (بستانکار)
+ * are NEVER mislabeled as «تسویه کامل».
+ */
+export function describeFinancialStanding(balance: number): FinancialStandingDescriptor {
+  const rounded = Math.round(Number(balance) || 0)
+  if (rounded > 0) {
+    return {
+      status: 'debtor',
+      amount: rounded,
+      label: `مانده بدهی: ${formatCurrency(rounded)} ت`,
+      shortLabel: 'بدهکار',
+    }
+  }
+  if (rounded < 0) {
+    const credit = Math.abs(rounded)
+    return {
+      status: 'credit',
+      amount: credit,
+      label: `بستانکار (اعتبار): ${formatCurrency(credit)} ت`,
+      shortLabel: 'بستانکار',
+    }
+  }
+  return {
+    status: 'settled',
+    amount: 0,
+    label: 'تسویه کامل',
+    shortLabel: 'تسویه کامل',
+  }
+}
+
+/** Clinic-wide total patient advance credit (sum of |balance| where balance < 0). */
+export function calcClinicCreditTotal(byPatient: Map<string, PatientBalance>): number {
+  let totalCredit = 0
+  for (const fin of byPatient.values()) {
+    if (fin.balance < 0) totalCredit += Math.abs(fin.balance)
+  }
+  return totalCredit
+}
+
 /**
  * Calculates the total balance for a family.
  * A family consists of the head of household and all patients who share that head.

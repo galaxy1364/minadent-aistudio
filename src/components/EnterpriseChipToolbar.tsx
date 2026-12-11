@@ -15,54 +15,54 @@ export type ChipColorKey =
 
 const CHIP_PALETTES: Record<ChipColorKey, { idle: string; active: string; badgeIdle: string }> = {
   emerald: {
-    idle: 'bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100',
-    active: 'bg-emerald-700 text-white border-emerald-700 shadow-sm',
-    badgeIdle: 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-emerald-800 dark:text-emerald-200 border-white/90 dark:border-emerald-800/50 hover:bg-emerald-50/90 shadow-2xs',
+    active: 'bg-emerald-600 text-white dt-keep-color border-emerald-600 shadow-sm shadow-emerald-600/25',
+    badgeIdle: 'bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200',
   },
   sky: {
-    idle: 'bg-sky-50/90 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 border-sky-200/80 dark:border-sky-800/60 hover:bg-sky-100',
-    active: 'bg-sky-700 text-white border-sky-700 shadow-sm',
-    badgeIdle: 'bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-sky-800 dark:text-sky-200 border-white/90 dark:border-sky-800/50 hover:bg-sky-50/90 shadow-2xs',
+    active: 'bg-sky-600 text-white dt-keep-color border-sky-600 shadow-sm shadow-sky-600/25',
+    badgeIdle: 'bg-sky-100/90 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200',
   },
   amber: {
-    idle: 'bg-amber-50/90 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-200/80 dark:border-amber-800/60 hover:bg-amber-100',
-    active: 'bg-amber-700 text-white border-amber-700 shadow-sm',
-    badgeIdle: 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-amber-800 dark:text-amber-200 border-white/90 dark:border-amber-800/50 hover:bg-amber-50/90 shadow-2xs',
+    active: 'bg-amber-600 text-white dt-keep-color border-amber-600 shadow-sm shadow-amber-600/25',
+    badgeIdle: 'bg-amber-100/90 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200',
   },
   rose: {
-    idle: 'bg-rose-50/90 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border-rose-200/80 dark:border-rose-800/60 hover:bg-rose-100',
-    active: 'bg-rose-700 text-white border-rose-700 shadow-sm',
-    badgeIdle: 'bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-rose-800 dark:text-rose-200 border-white/90 dark:border-rose-800/50 hover:bg-rose-50/90 shadow-2xs',
+    active: 'bg-rose-600 text-white dt-keep-color border-rose-600 shadow-sm shadow-rose-600/25',
+    badgeIdle: 'bg-rose-100/90 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200',
   },
   violet: {
-    idle: 'bg-violet-50/90 dark:bg-violet-950/40 text-violet-800 dark:text-violet-200 border-violet-200/80 dark:border-violet-800/60 hover:bg-violet-100',
-    active: 'bg-violet-700 text-white border-violet-700 shadow-sm',
-    badgeIdle: 'bg-violet-100 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-violet-800 dark:text-violet-200 border-white/90 dark:border-violet-800/50 hover:bg-violet-50/90 shadow-2xs',
+    active: 'bg-violet-600 text-white dt-keep-color border-violet-600 shadow-sm shadow-violet-600/25',
+    badgeIdle: 'bg-violet-100/90 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200',
   },
   cyan: {
-    idle: 'bg-cyan-50/90 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-200 border-cyan-200/80 dark:border-cyan-800/60 hover:bg-cyan-100',
-    active: 'bg-cyan-700 text-white border-cyan-700 shadow-sm',
-    badgeIdle: 'bg-cyan-100 dark:bg-cyan-900/60 text-cyan-800 dark:text-cyan-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-cyan-800 dark:text-cyan-200 border-white/90 dark:border-cyan-800/50 hover:bg-cyan-50/90 shadow-2xs',
+    active: 'bg-cyan-600 text-white dt-keep-color border-cyan-600 shadow-sm shadow-cyan-600/25',
+    badgeIdle: 'bg-cyan-100/90 dark:bg-cyan-900/60 text-cyan-800 dark:text-cyan-200',
   },
   indigo: {
-    idle: 'bg-indigo-50/90 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 border-indigo-200/80 dark:border-indigo-800/60 hover:bg-indigo-100',
-    active: 'bg-indigo-700 text-white border-indigo-700 shadow-sm',
-    badgeIdle: 'bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-indigo-800 dark:text-indigo-200 border-white/90 dark:border-indigo-800/50 hover:bg-indigo-50/90 shadow-2xs',
+    active: 'bg-indigo-600 text-white dt-keep-color border-indigo-600 shadow-sm shadow-indigo-600/25',
+    badgeIdle: 'bg-indigo-100/90 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200',
   },
   orange: {
-    idle: 'bg-orange-50/90 dark:bg-orange-950/40 text-orange-800 dark:text-orange-200 border-orange-200/80 dark:border-orange-800/60 hover:bg-orange-100',
-    active: 'bg-orange-700 text-white border-orange-700 shadow-sm',
-    badgeIdle: 'bg-orange-100 dark:bg-orange-900/60 text-orange-800 dark:text-orange-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-orange-800 dark:text-orange-200 border-white/90 dark:border-orange-800/50 hover:bg-orange-50/90 shadow-2xs',
+    active: 'bg-orange-600 text-white dt-keep-color border-orange-600 shadow-sm shadow-orange-600/25',
+    badgeIdle: 'bg-orange-100/90 dark:bg-orange-900/60 text-orange-800 dark:text-orange-200',
   },
   teal: {
-    idle: 'bg-teal-50/90 dark:bg-teal-950/40 text-teal-800 dark:text-teal-200 border-teal-200/80 dark:border-teal-800/60 hover:bg-teal-100',
-    active: 'bg-teal-700 text-white border-teal-700 shadow-sm',
-    badgeIdle: 'bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-teal-800 dark:text-teal-200 border-white/90 dark:border-teal-800/50 hover:bg-teal-50/90 shadow-2xs',
+    active: 'bg-teal-600 text-white dt-keep-color border-teal-600 shadow-sm shadow-teal-600/25',
+    badgeIdle: 'bg-teal-100/90 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200',
   },
   fuchsia: {
-    idle: 'bg-fuchsia-50/90 dark:bg-fuchsia-950/40 text-fuchsia-800 dark:text-fuchsia-200 border-fuchsia-200/80 dark:border-fuchsia-800/60 hover:bg-fuchsia-100',
-    active: 'bg-fuchsia-700 text-white border-fuchsia-700 shadow-sm',
-    badgeIdle: 'bg-fuchsia-100 dark:bg-fuchsia-900/60 text-fuchsia-800 dark:text-fuchsia-200',
+    idle: 'bg-white/80 dark:bg-slate-800/80 text-fuchsia-800 dark:text-fuchsia-200 border-white/90 dark:border-fuchsia-800/50 hover:bg-fuchsia-50/90 shadow-2xs',
+    active: 'bg-fuchsia-600 text-white dt-keep-color border-fuchsia-600 shadow-sm shadow-fuchsia-600/25',
+    badgeIdle: 'bg-fuchsia-100/90 dark:bg-fuchsia-900/60 text-fuchsia-800 dark:text-fuchsia-200',
   },
 }
 
@@ -170,7 +170,7 @@ export const EnterpriseChipToolbar: React.FC<EnterpriseChipToolbarProps> = ({
     activeFilterCount || (searchQuery ? 1 : 0) + (showFilters ? 1 : 0)
 
   return (
-    <div ref={containerRef} className="glass-card p-2.5 space-y-2 w-full relative">
+    <div ref={containerRef} className="glass-card px-2.5 py-2 space-y-2 w-full relative">
       <div className="flex items-center gap-1.5 w-full">
         {/* Compact Unified Vertical Dropdown Trigger OR Legacy Inline Controls */}
         {compactControlsMenu ? (
@@ -183,15 +183,15 @@ export const EnterpriseChipToolbar: React.FC<EnterpriseChipToolbarProps> = ({
                 aria-label="جستجو، فیلتر و نمای نمایش"
                 aria-expanded={controlsMenuOpen}
                 title="جستجو، فیلتر و نمای نمایش"
-                className={`relative w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center border transition-all press-scale cursor-pointer touch-manipulation ${
+                className={`relative w-9 h-9 min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center border transition-all press-scale cursor-pointer touch-manipulation ${
                   controlsMenuOpen || effectiveActiveCount > 0
-                    ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    ? 'bg-teal-600 text-white dt-keep-color border-teal-600 shadow-sm'
+                    : 'bg-white/85 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-white/90 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 shadow-2xs'
                 }`}
               >
-                <SlidersHorizontal size={17} strokeWidth={2.2} />
+                <SlidersHorizontal size={15} strokeWidth={2.2} />
                 {effectiveActiveCount > 0 && (
-                  <span className="absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[11px] font-black flex items-center justify-center border border-white dark:border-slate-900">
+                  <span className="absolute -top-1 -left-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white dt-keep-color text-[10px] font-black flex items-center justify-center border border-white dark:border-slate-900">
                     {effectiveActiveCount}
                   </span>
                 )}
@@ -277,16 +277,16 @@ export const EnterpriseChipToolbar: React.FC<EnterpriseChipToolbarProps> = ({
                 key={chip.key}
                 type="button"
                 onClick={() => onSelect(chip.key)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-full text-xs font-bold border shrink-0 press-scale transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
+                className={`flex items-center gap-1.5 px-3 py-1 min-h-[36px] rounded-full text-[11.5px] font-bold border shrink-0 press-scale transition-all cursor-pointer touch-manipulation whitespace-nowrap ${
                   isActive ? palette.active : palette.idle
                 }`}
               >
                 {chip.icon}
-                <span>{chip.label}</span>
+                <span className={isActive ? 'text-white dt-keep-color' : ''}>{chip.label}</span>
                 {chip.count !== undefined && (
                   <span
-                    className={`px-1.5 py-0.5 rounded-md text-2xs font-black ${
-                      isActive ? 'bg-white/25 text-white' : palette.badgeIdle
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                      isActive ? 'bg-white/25 text-white dt-keep-color' : palette.badgeIdle
                     }`}
                   >
                     {chip.count}

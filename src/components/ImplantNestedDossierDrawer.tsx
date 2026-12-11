@@ -348,8 +348,12 @@ export function ImplantNestedDossierDrawer({
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-500">باقی‌مانده بدهی بیمار:</span>
-                <span className={`font-black ${remainingDebt > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                  {remainingDebt > 0 ? `${toPersianDigits(formatCurrency(remainingDebt))} تومان` : 'تسویه کامل'}
+                <span className={`font-black ${remainingDebt > 0 ? 'text-rose-600' : remainingDebt < 0 ? 'text-sky-600' : 'text-emerald-600'}`}>
+                  {remainingDebt > 0
+                    ? `${toPersianDigits(formatCurrency(remainingDebt))} تومان`
+                    : remainingDebt < 0
+                      ? `${toPersianDigits(formatCurrency(Math.abs(remainingDebt)))} تومان بستانکار`
+                      : 'تسویه کامل'}
                 </span>
               </div>
             </div>

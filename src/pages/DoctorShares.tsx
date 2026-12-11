@@ -30,10 +30,12 @@ import {
 } from 'lucide-react'
 import {
   fetchDoctors,
+  fetchStaff,
   fetchTreatments,
   fetchEncounters,
   fetchLabOrders,
   fetchPatients,
+  fetchPayments,
   fetchExpenses,
   fetchImplantCases,
   fetchImplantCostItems,
@@ -73,6 +75,8 @@ import type {
   ImplantCostItem,
   LabOrder,
   Patient,
+  Payment,
+  Staff,
   Treatment,
 } from '../types'
 import {
@@ -110,10 +114,12 @@ export default function DoctorShares() {
 
   const [loading, setLoading] = useState(true)
   const [doctors, setDoctors] = useState<Doctor[]>([])
+  const [staffMembers, setStaffMembers] = useState<Staff[]>([])
   const [treatments, setTreatments] = useState<Treatment[]>([])
   const [encounters, setEncounters] = useState<Encounter[]>([])
   const [labOrders, setLabOrders] = useState<LabOrder[]>([])
   const [patients, setPatients] = useState<Patient[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [implantCases, setImplantCases] = useState<ImplantCase[]>([])
   const [implantCostItems, setImplantCostItems] = useState<ImplantCostItem[]>([])
@@ -160,21 +166,25 @@ export default function DoctorShares() {
 
   const loadData = useCallback(async () => {
     try {
-      const [docs, treats, encs, labs, pats, exps, imps, impItems] = await Promise.all([
+      const [docs, staffList, treats, encs, labs, pats, pays, exps, imps, impItems] = await Promise.all([
         fetchDoctors(),
+        fetchStaff().catch(() => [] as Staff[]),
         fetchTreatments(),
         fetchEncounters(),
         fetchLabOrders(),
         fetchPatients(),
+        fetchPayments().catch(() => [] as Payment[]),
         fetchExpenses(),
         fetchImplantCases(),
         fetchImplantCostItems().catch(() => [] as ImplantCostItem[]),
       ])
       setDoctors(docs)
+      setStaffMembers(staffList || [])
       setTreatments(treats)
       setEncounters(encs)
       setLabOrders(labs)
       setPatients(pats)
+      setPayments(pays || [])
       setExpenses(exps)
       setImplantCases(imps)
       setImplantCostItems(impItems || [])
@@ -191,29 +201,52 @@ export default function DoctorShares() {
   }, [loadData])
 
   useDataRefresh(
-    ['treatments', 'encounters', 'lab_orders', 'doctors', 'patients', 'expenses', 'implant_cases', 'implant_cost_items'],
+    ['treatments', 'encounters', 'lab_orders', 'doctors', 'staff', 'patients', 'payments', 'expenses', 'implant_cases', 'implant_cost_items'],
     loadData
   )
 
-  // Filter visible doctors: include active doctors AND any doctor who has clinical treatments
-  // so renaming/archiving a doctor never silently drops their earned share.
+  // Filter visible doctors & enrich with edited share_type / share_percentage / fixed_share_amount from Staff
   const visibleDoctors = useMemo(() => {
     const encounterDoctorIds = new Set(encounters.map((e) => e.doctor_id).filter(Boolean))
     const treatmentDoctorIds = new Set(treatments.map((t) => t.doctor_id).filter(Boolean))
-    const relevantDocs = doctors.filter(
-      (d) => d.is_active !== false || treatmentDoctorIds.has(d.id) || encounterDoctorIds.has(d.id)
-    )
+    const normalizeName = (raw: string | null | undefined) =>
+      (raw || '').replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/^دکتر\s+/i, '').trim()
+
+    const staffById = new Map<string, Staff>()
+    const staffByName = new Map<string, Staff>()
+    for (const s of staffMembers) {
+      staffById.set(s.id, s)
+      const n = normalizeName(s.full_name)
+      if (n) staffByName.set(n, s)
+    }
+
+    const relevantDocs = doctors
+      .filter((d) => d.is_active !== false || treatmentDoctorIds.has(d.id) || encounterDoctorIds.has(d.id))
+      .map((d) => {
+        const linkedStaff =
+          (d.staff_id ? staffById.get(d.staff_id) : undefined) || staffByName.get(normalizeName(d.name))
+        if (!linkedStaff) return d
+        return {
+          ...d,
+          share_type: linkedStaff.share_type ?? (d as Doctor & { share_type?: string | null }).share_type,
+          share_percentage:
+            linkedStaff.share_percentage ?? (d as Doctor & { share_percentage?: number | null }).share_percentage,
+          fixed_salary:
+            linkedStaff.fixed_share_amount ?? (d as Doctor & { fixed_salary?: number | null }).fixed_salary,
+        } as Doctor
+      })
+
     if (profile?.role === 'doctor' && profile.full_name) {
-      const cleanName = profile.full_name.replace(/^دکتر\s+/i, '').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim()
+      const cleanName = normalizeName(profile.full_name)
       const own = relevantDocs.filter((d) => {
         if (profile.doctor_id && d.id === profile.doctor_id) return true
-        const dn = (d.name || '').replace(/ي/g, 'ی').replace(/ك/g, 'ک')
+        const dn = normalizeName(d.name)
         return cleanName ? dn.includes(cleanName) : false
       })
       if (own.length > 0) return own
     }
     return relevantDocs
-  }, [doctors, treatments, encounters, profile])
+  }, [doctors, staffMembers, treatments, encounters, profile])
 
   const periodError = useMemo(() => {
     if (preset === 'all_time') return ''
@@ -242,12 +275,13 @@ export default function DoctorShares() {
       encounters,
       labOrders,
       patients,
+      payments,
       expenses,
       implantCases,
       implantCostItems,
       period: preset === 'all_time' ? undefined : period,
     })
-  }, [visibleDoctors, treatments, encounters, labOrders, patients, expenses, implantCases, implantCostItems, preset, period, periodError])
+  }, [visibleDoctors, treatments, encounters, labOrders, patients, payments, expenses, implantCases, implantCostItems, preset, period, periodError])
 
   const inProgressEstimate = useMemo(() => {
     let gross = 0
@@ -829,6 +863,27 @@ export default function DoctorShares() {
             <span>{periodError}</span>
           </div>
         )}
+
+        {activeReports
+          .filter((r) => r.breakdown.totalGrossWork === 0 && r.attributedPaymentsTotal > 0)
+          .map((r) => (
+            <div
+              key={`pay-diag-${r.doctor.id}`}
+              className="p-3 rounded-2xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-800/50 text-xs text-sky-900 dark:text-sky-200 flex items-center justify-between gap-2 flex-wrap leading-relaxed"
+            >
+              <span>
+                <strong>{formatDoctorTitle(r.doctor.name)}:</strong> در این بازه{' '}
+                <strong>{formatCurrency(r.attributedPaymentsTotal)} ت</strong> پرداخت ({toPersianDigits(r.attributedPaymentsCount)} فقره) به نام این پزشک در بخش مالی ثبت شده، ولی هیچ درمان تکمیل‌شده‌ای ثبت نشده است. طبق قانون تفکیک دفتر کارکرد از وصولی، سهم پزشک فقط از درمان‌های تکمیل‌شده محاسبه می‌شود.
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('/treatments', { state: { doctorFilter: r.doctor.name } })}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 text-white font-extrabold text-[11px] cursor-pointer shrink-0"
+              >
+                ثبت یا تکمیل درمان
+              </button>
+            </div>
+          ))}
 
         {(clinicSummary.totalUnpricedCount > 0 || clinicSummary.totalUndatedCount > 0) && (
           <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">

@@ -2926,22 +2926,36 @@ export default function PatientDetail() {
             className={`p-3 rounded-2xl border text-right transition-all cursor-pointer touch-manipulation ${
               patientBalance.balance > 0
                 ? 'bg-rose-50/85 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800 hover:border-rose-400'
-                : 'bg-emerald-50/85 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 hover:border-emerald-400'
+                : patientBalance.balance < 0
+                  ? 'bg-sky-50/85 dark:bg-sky-950/35 border-sky-200 dark:border-sky-800 hover:border-sky-400'
+                  : 'bg-emerald-50/85 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 hover:border-emerald-400'
             }`}
           >
             <span
               className={`text-2xs font-bold block ${
-                patientBalance.balance > 0 ? 'text-rose-800 dark:text-rose-300' : 'text-emerald-800 dark:text-emerald-300'
+                patientBalance.balance > 0
+                  ? 'text-rose-800 dark:text-rose-300'
+                  : patientBalance.balance < 0
+                    ? 'text-sky-800 dark:text-sky-300'
+                    : 'text-emerald-800 dark:text-emerald-300'
               }`}
             >
               تراز مالی پرونده
             </span>
             <strong
               className={`text-xs sm:text-sm font-black font-mono mt-0.5 block truncate ${
-                patientBalance.balance > 0 ? 'text-rose-700 dark:text-rose-200' : 'text-emerald-800 dark:text-emerald-200'
+                patientBalance.balance > 0
+                  ? 'text-rose-700 dark:text-rose-200'
+                  : patientBalance.balance < 0
+                    ? 'text-sky-700 dark:text-sky-200'
+                    : 'text-emerald-800 dark:text-emerald-200'
               }`}
             >
-              {patientBalance.balance > 0 ? `${formatCurrency(patientBalance.balance)} ت بدهی` : 'تسویه کامل'}
+              {patientBalance.balance > 0
+                ? `${formatCurrency(patientBalance.balance)} ت بدهی`
+                : patientBalance.balance < 0
+                  ? `${formatCurrency(Math.abs(patientBalance.balance))} ت بستانکار`
+                  : 'تسویه کامل'}
             </strong>
           </button>
         </div>

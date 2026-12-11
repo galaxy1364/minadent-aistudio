@@ -133,31 +133,24 @@ export function buildDoctorShareConfigFromRecord(
   const rawFixed = staffOverride?.fixed_salary ?? doc.fixed_salary
   const agreements = staffOverride?.agreements ?? doc.agreements ?? undefined
 
-  const hasExplicitAssociateContract =
-    !isMehdi &&
-    !isMina &&
-    (rawShareType !== undefined ||
-      (typeof rawPct === 'number' && Number.isFinite(rawPct)) ||
-      (typeof rawFixed === 'number' && Number.isFinite(rawFixed) && rawFixed > 0) ||
-      (Array.isArray(agreements) && agreements.length > 0))
+  const hasExplicitPct = typeof rawPct === 'number' && Number.isFinite(rawPct)
+  const hasExplicitFixed = typeof rawFixed === 'number' && Number.isFinite(rawFixed) && rawFixed >= 0
+  const hasExplicitShareType =
+    rawShareType === 'percentage' || rawShareType === 'fixed' || rawShareType === 'net_split'
 
   const role: 'mehdi' | 'mina' | 'doctor' = isMehdi ? 'mehdi' : isMina ? 'mina' : 'doctor'
-  const shareType: 'net_split' | 'percentage' | 'fixed' =
-    rawShareType === 'percentage' || rawShareType === 'fixed' || rawShareType === 'net_split'
-      ? rawShareType
-      : 'net_split'
+  const shareType: 'net_split' | 'percentage' | 'fixed' = hasExplicitShareType ? rawShareType : 'net_split'
 
   const commissionPercent =
     role === 'mehdi'
-      ? 100
-      : role === 'mina'
-        ? 50
-        : hasExplicitAssociateContract && typeof rawPct === 'number' && Number.isFinite(rawPct)
-          ? rawPct
-          : 50
+      ? hasExplicitPct
+        ? rawPct
+        : 100
+      : hasExplicitPct
+        ? rawPct
+        : 50
 
-  const fixedAmount =
-    typeof rawFixed === 'number' && Number.isFinite(rawFixed) && rawFixed >= 0 ? rawFixed : 0
+  const fixedAmount = hasExplicitFixed ? rawFixed : 0
 
   return {
     doctorId: doc.id,
@@ -273,11 +266,19 @@ export function calculateDoctorShare(
   }
 
   if (config.role === 'mina') {
-    commissionPercent = 50
+    const shareType = config.shareType ?? 'net_split'
+    commissionPercent = config.commissionPercent ?? 50
     // استثنای ایمپلنت: قطعات (فیکسچر/اباتمنت) از مبنای محاسبه دکتر مینا کسر می‌شود
     billableWork = Math.max(0, totalGrossWork - implantPartsValue)
     const netBase = Math.max(0, billableWork - totalLabCost)
-    const finalDoctorShare = Math.round(netBase / 2)
+    let finalDoctorShare = 0
+    if (shareType === 'fixed') {
+      finalDoctorShare = Math.max(0, Math.round(config.fixedAmount ?? 0))
+    } else if (shareType === 'percentage') {
+      finalDoctorShare = Math.round((billableWork * commissionPercent) / 100)
+    } else {
+      finalDoctorShare = Math.round((netBase * commissionPercent) / 100)
+    }
     return {
       unpricedTreatmentCount,
       undatedTreatmentCount,

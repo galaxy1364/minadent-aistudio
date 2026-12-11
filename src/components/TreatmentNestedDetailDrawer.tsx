@@ -208,8 +208,12 @@ export function TreatmentNestedDetailDrawer({
               </div>
               <div className="flex justify-between text-xs">
                 <span className="text-slate-500">باقی‌مانده:</span>
-                <span className={`font-black ${remaining > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                  {remaining > 0 ? `${toPersianDigits(formatCurrency(remaining))} ت` : 'تسویه کامل'}
+                <span className={`font-black ${remaining > 0 ? 'text-rose-600' : remaining < 0 ? 'text-sky-600' : 'text-emerald-600'}`}>
+                  {remaining > 0
+                    ? `${toPersianDigits(formatCurrency(remaining))} ت بدهی`
+                    : remaining < 0
+                      ? `${toPersianDigits(formatCurrency(Math.abs(remaining)))} ت بستانکار`
+                      : 'تسویه کامل'}
                 </span>
               </div>
             </div>

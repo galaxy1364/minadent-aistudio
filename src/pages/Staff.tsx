@@ -44,6 +44,7 @@ import {
   fetchEncounters,
   fetchLabOrders,
   fetchTreatments,
+  fetchPayments,
   createExpense,
   fetchDoctors,
   fetchStaffLoginStatuses,
@@ -71,6 +72,7 @@ import type {
   LabOrderWithRelations,
   Treatment,
   Doctor,
+  Payment,
 } from '../types'
 import { Wizard, Card, Button, Input, Select, Badge, Spinner, EmptyState, showToast } from '../components/ui'
 import { PersianDateInput } from '../components/PersianDateInput'
@@ -85,6 +87,8 @@ import { chimes } from '../lib/chimes'
 import { CurrencyInput } from '../components/CurrencyInput'
 import { tileThemes, getHashColor } from '../lib/colors'
 import { calculateDoctorShare } from '../lib/doctorShare'
+import { currentDoctorWorkMonth, doctorWorkDate } from '../lib/doctorWorkPeriod'
+import { normalizeDoctorIdentityName } from '../lib/doctorName'
 import {
   buildDoctorSettlementSummary,
   validateDoctorPayout,
@@ -186,6 +190,10 @@ export function normalizeIranPhone(raw: string): string | null {
 
 interface ShareResult {
   unpricedTreatmentCount: number
+  pendingTreatmentCount: number
+  pendingTreatmentTotal: number
+  attributedPaymentCount: number
+  attributedPaymentTotal: number
   doctorId: string
   doctorName: string
   totalProduction: number
@@ -204,9 +212,10 @@ export default function Staff() {
   const [clinicalDoctors, setClinicalDoctors] = useState<Doctor[]>([])
   const [loading, setLoading] = useState(true)
   const [staffLoginMap, setStaffLoginMap] = useState<Map<string, { userId: string; isActive: boolean }>>(new Map())
-  const [, setEncounters] = useState<EncounterWithRelations[]>([])
+  const [encounters, setEncounters] = useState<EncounterWithRelations[]>([])
   const [labOrders, setLabOrders] = useState<LabOrderWithRelations[]>([])
   const [treatments, setTreatments] = useState<Treatment[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [showMobileSearch, setShowMobileSearch] = useState(false)
   const [filterRole, setFilterRole] = useState('')
@@ -225,10 +234,10 @@ export default function Staff() {
   const [showSharePanel, setShowSharePanel] = useState(false)
   const [shareResults, setShareResults] = useState<ShareResult[]>([])
   const [calculating, setCalculating] = useState(false)
-  const todayStr = () => clinicLocalDate()
-  const monthStart = () => `${clinicLocalDate().slice(0, 8)}01`
-  const [sharePeriodStart, setSharePeriodStart] = useState(monthStart())
-  const [sharePeriodEnd, setSharePeriodEnd] = useState(todayStr())
+  const initialWorkMonth = useMemo(() => currentDoctorWorkMonth(), [])
+  const [sharePeriodAllTime, setSharePeriodAllTime] = useState(false)
+  const [sharePeriodStart, setSharePeriodStart] = useState(initialWorkMonth.start)
+  const [sharePeriodEnd, setSharePeriodEnd] = useState(initialWorkMonth.end)
   // MD-DOC-SETTLE-TENANT-013: ledger rows are device-local; only the active clinic's rows may be used.
   const [settlementEntries, setSettlementEntries] = useState<DoctorSettlementEntry[]>(() => {
     try {
@@ -311,11 +320,12 @@ export default function Staff() {
   const loadData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const [s, enc, labs, trts, loginStatuses, clinical] = await Promise.all([
+      const [s, enc, labs, trts, pays, loginStatuses, clinical] = await Promise.all([
         fetchStaff(),
         fetchEncounters().catch(() => []),
         fetchLabOrders().catch(() => []),
         fetchTreatments().catch(() => []),
+        fetchPayments().catch(() => []),
         fetchStaffLoginStatuses().catch(() => new Map()),
         fetchDoctors(),
       ])
@@ -324,6 +334,7 @@ export default function Staff() {
       setEncounters(enc)
       setLabOrders(labs)
       setTreatments(trts)
+      setPayments(pays)
       setStaffLoginMap(loginStatuses)
     } catch (err) {
       console.error('Error loading staff:', err)
@@ -336,7 +347,7 @@ export default function Staff() {
   useEffect(() => {
     loadData()
   }, [loadData])
-  useDataRefresh(['staff', 'doctors', 'treatments', 'lab_orders', 'encounters'], () => loadData(true))
+  useDataRefresh(['staff', 'doctors', 'treatments', 'lab_orders', 'encounters', 'payments'], () => loadData(true))
   const ptr = usePullToRefresh(async () => {
     await loadData()
   })
@@ -410,19 +421,65 @@ export default function Staff() {
     try {
       const results: ShareResult[] = []
       const period = { start: sharePeriodStart, end: sharePeriodEnd }
+      const effectivePeriod = sharePeriodAllTime ? undefined : period
+      const encounterDoctorMap = new Map<string, string | null>()
+      for (const enc of encounters) {
+        encounterDoctorMap.set(enc.id, enc.doctor_id ?? null)
+      }
+      const inSelectedRange = (rawDate?: string | null) => {
+        if (sharePeriodAllTime) return true
+        const d = doctorWorkDate(rawDate)
+        return d !== null && d >= period.start && d <= period.end
+      }
 
       for (const doc of doctors) {
+        const docCleanName = normalizeDoctorIdentityName(doc.full_name)
         const clinicalIds = new Set([
           doc.id,
-          ...clinicalDoctors.filter((record) => record.staff_id === doc.id).map((record) => record.id),
+          ...clinicalDoctors
+            .filter((record) => {
+              if (record.staff_id === doc.id) return true
+              if (record.staff_id && record.staff_id !== doc.id) return false
+              const recClean = normalizeDoctorIdentityName(record.name)
+              return Boolean(docCleanName && recClean && recClean === docCleanName)
+            })
+            .map((record) => record.id),
         ])
-        const normalizedTreatments = treatments
+        const resolvedDoctorTreatments = treatments
+          .map((t) => {
+            const directId = t.doctor_id
+            const fallbackId = directId || (t.encounter_id ? encounterDoctorMap.get(t.encounter_id) ?? null : null)
+            return { ...t, doctor_id: fallbackId }
+          })
           .filter((t) => t.doctor_id != null && clinicalIds.has(t.doctor_id))
-          .map((t) => ({
-            ...t,
-            doctor_id: doc.id,
-            is_implant_part: /فیکسچر|اباتمنت|قطعه|fixture|abutment/i.test(t.procedure_name || ''),
-          }))
+
+        const normalizedTreatments = resolvedDoctorTreatments.map((t) => ({
+          ...t,
+          doctor_id: doc.id,
+          is_implant_part: /فیکسچر|اباتمنت|قطعه|fixture|abutment/i.test(t.procedure_name || ''),
+        }))
+
+        const pendingDoctorTreatments = resolvedDoctorTreatments.filter(
+          (t) => (t.status === 'planned' || t.status === 'in_progress') && inSelectedRange(t.created_at)
+        )
+        const pendingTreatmentCount = pendingDoctorTreatments.length
+        const pendingTreatmentTotal = pendingDoctorTreatments.reduce(
+          (sum, t) => sum + (Number(t.total_price) || 0),
+          0
+        )
+
+        const attributedDoctorPayments = payments.filter((p) => {
+          if (p.status !== 'completed') return false
+          const pDocId = (p as Payment & { doctor_id?: string | null }).doctor_id
+          if (!pDocId || !clinicalIds.has(pDocId)) return false
+          return inSelectedRange(p.payment_date || p.created_at)
+        })
+        const attributedPaymentCount = attributedDoctorPayments.length
+        const attributedPaymentTotal = attributedDoctorPayments.reduce(
+          (sum, p) => sum + (Number(p.amount) || 0),
+          0
+        )
+
         const normalizedLabs = labOrders
           .filter(
             (l) =>
@@ -440,7 +497,7 @@ export default function Staff() {
         const normalizedFullName = (doc.full_name || '').replace(/ي/g, 'ی').replace(/ك/g, 'ک')
         const roleType = doc.is_clinic_owner
           ? 'mehdi'
-          : /مینا/i.test(normalizedFullName) && sharePct === 50 && shareType === 'net_split'
+          : /مینا/i.test(normalizedFullName)
             ? 'mina'
             : 'doctor'
 
@@ -455,7 +512,7 @@ export default function Staff() {
           },
           normalizedTreatments,
           normalizedLabs,
-          period
+          effectivePeriod
         )
 
         const settlementSummary = buildDoctorSettlementSummary({
@@ -468,6 +525,10 @@ export default function Staff() {
 
         results.push({
           unpricedTreatmentCount: breakdown.unpricedTreatmentCount,
+          pendingTreatmentCount,
+          pendingTreatmentTotal,
+          attributedPaymentCount,
+          attributedPaymentTotal,
           doctorId: doc.id,
           doctorName: doc.full_name,
           totalProduction: breakdown.totalGrossWork,
@@ -491,13 +552,22 @@ export default function Staff() {
   }, [
     doctors,
     clinicalDoctors,
+    encounters,
     treatments,
+    payments,
     labOrders,
+    sharePeriodAllTime,
     sharePeriodStart,
     sharePeriodEnd,
     settlementEntries,
     closedPeriods,
   ])
+
+  useEffect(() => {
+    if ((staffActiveTab === 'shares' || showSharePanel) && doctors.length > 0) {
+      void calculateShares()
+    }
+  }, [staffActiveTab, showSharePanel, doctors, calculateShares])
 
   const handleSettleShare = (r: ShareResult) => {
     h.tap()
@@ -658,16 +728,17 @@ export default function Staff() {
     setModalOpen(true)
   }
 
-  const openEditModal = (s: StaffType) => {
+  const openEditModal = (s: StaffType, initialStep = 0) => {
+    const isDoc = Boolean(s.is_doctor || s.role === 'doctor')
     setEditingId(s.id)
     setFormData({
       full_name: s.full_name,
-      role: s.role || 'receptionist',
+      role: s.role || (isDoc ? 'doctor' : 'receptionist'),
       phone: s.phone || '',
       email: s.email || '',
       hire_date: s.hire_date || '',
       salary: s.salary != null ? String(s.salary) : '',
-      is_doctor: s.is_doctor ?? false,
+      is_doctor: isDoc,
       share_percentage: s.share_percentage != null ? String(s.share_percentage) : '50',
       share_type: s.share_type || 'net_split',
       fixed_share_amount: s.fixed_share_amount != null ? String(s.fixed_share_amount) : '0',
@@ -678,7 +749,7 @@ export default function Staff() {
       access_role: 'receptionist',
       login_password: '',
     })
-    setStaffWizardStep(0)
+    setStaffWizardStep(isDoc ? initialStep : 0)
     setModalOpen(true)
   }
 
@@ -961,67 +1032,276 @@ export default function Staff() {
     )
   }
 
+  const formatDoctorShareLabel = (doc: StaffType) => {
+    const shareType = doc.share_type || 'net_split'
+    if (shareType === 'fixed') {
+      return `سهم ثابت: ${formatCurrency(doc.fixed_share_amount ?? 0)} ت`
+    }
+    const pct = doc.share_percentage ?? 50
+    return shareType === 'percentage'
+      ? `${toPersianDigits(pct)}٪ از کل کارکرد`
+      : `${toPersianDigits(pct)}٪ از سود خالص`
+  }
+
   const revenueShareCard = (
-    <Card className="p-5">
-      <div className="flex items-center justify-between mb-4">
+    <div className="space-y-3">
+      {/* Configured Doctor Share Rules (Exact Bolt Screenshot 001603 Match — Always visible immediately) */}
+      <div className="flex items-center justify-between px-1">
         <div className="flex items-center gap-2">
-          <Calculator size={20} className="text-primary-600" />
-          <h2 className="text-sm font-bold text-slate-800">سهم‌بندی پزشکان</h2>
+          <Percent size={17} className="text-indigo-400" />
+          <h2 className="text-sm font-black text-slate-100">سهم‌بندی درآمد پزشکان</h2>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setShowSharePanel(!showSharePanel)}>
-            {showSharePanel ? (
-              <ChevronUp size={14} className="inline ml-1" />
-            ) : (
-              <ChevronDown size={14} className="inline ml-1" />
-            )}
-            {showSharePanel ? 'بستن' : 'باز کردن'}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={calculateShares}
-            disabled={calculating || doctors.length === 0}
-          >
-            {calculating ? <Spinner size={14} /> : <Calculator size={14} className="inline ml-1" />}
-            محاسبه سهم
-          </Button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            h.tap()
+            setEditingId(null)
+            setStaffWizardStep(0)
+            setFormData({
+              full_name: '',
+              role: 'doctor',
+              phone: '',
+              email: '',
+              hire_date: '',
+              salary: '',
+              is_doctor: true,
+              share_percentage: '50',
+              share_type: 'net_split',
+              fixed_share_amount: '0',
+              specialty: 'عمومی',
+              license_number: '',
+              is_clinic_owner: false,
+              create_login: false,
+              access_role: 'doctor',
+              login_password: '',
+            })
+            setModalOpen(true)
+          }}
+          className="w-10 h-10 rounded-2xl bg-[#6366f1] hover:bg-indigo-600 text-white shadow-[0_6px_14px_rgba(99,102,241,0.34)] flex items-center justify-center press-scale cursor-pointer touch-manipulation"
+          title="افزودن پزشک و تعریف سهم"
+          aria-label="افزودن پزشک و تعریف سهم"
+        >
+          <Plus size={19} strokeWidth={2.5} />
+        </button>
       </div>
 
-      {showSharePanel && (
-        <div className="flex items-center gap-2 mb-3">
-          <label className="text-2xs font-medium text-slate-500 shrink-0">بازه:</label>
-          <PersianDateInput value={sharePeriodStart} onChange={setSharePeriodStart} className="flex-1" />
-          <span className="text-slate-400 text-xs">تا</span>
-          <PersianDateInput value={sharePeriodEnd} onChange={setSharePeriodEnd} className="flex-1" />
-        </div>
-      )}
-
-      {showSharePanel && (
-        <div className="bg-primary-50/50 rounded-xl p-3 mb-3 text-xs text-slate-600 leading-relaxed">
-          <strong className="text-primary-700">فرمول محاسبه:</strong> سود خالص = کل کارکرد پزشک - کل هزینه لابراتوار آن
-          پزشک
-          <br />
-          سهم پزشک = سود خالص × (درصد سهم ÷ ۱۰۰) — سهم مدیر/مالک = سود خالص کل - مجموع سهم پزشکان
-        </div>
-      )}
-
       {doctors.length === 0 ? (
-        <EmptyState
-          icon={<Stethoscope size={56} />}
-          title="پزشکی ثبت نشده است"
-          description="برای سهم‌بندی، ابتدا یک پزشک با نقش «پزشک» اضافه کنید"
-        />
-      ) : showSharePanel && shareResults.length > 0 ? (
+        <Card className="p-5">
+          <EmptyState
+            icon={<Stethoscope size={56} />}
+            title="پزشکی ثبت نشده است"
+            description="برای سهم‌بندی، ابتدا یک پزشک با نقش «پزشک» اضافه کنید"
+          />
+        </Card>
+      ) : (
+        <div className="space-y-2.5">
+          {doctors.map((doc) => {
+            const shareType = doc.share_type || 'net_split'
+            const pct = doc.share_percentage ?? 50
+            const fixedAmt = doc.fixed_share_amount ?? 0
+            return (
+              <div
+                key={doc.id}
+                className="glass-card p-4 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 text-right space-y-1">
+                  <h3 className="text-[15px] font-black text-slate-900 dark:text-white truncate">
+                    {doc.full_name}
+                  </h3>
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                    <span className="font-black text-indigo-600 dark:text-indigo-400 tabular-nums">
+                      {shareType === 'fixed'
+                        ? `${formatCurrency(fixedAmt)} ت`
+                        : `${toPersianDigits(pct)}٪`}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">
+                      {shareType === 'fixed'
+                        ? 'مبلغ ثابت ماهانه'
+                        : shareType === 'percentage'
+                          ? 'از کل کارکرد درمان‌ها'
+                          : 'از سود خالص (کارکرد − لابراتوار)'}
+                    </span>
+                  </div>
+                  {doc.specialty && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      تخصص: {doc.specialty}
+                      {doc.is_clinic_owner ? ' • مالک کلینیک' : ''}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                      doc.is_active
+                        ? 'bg-emerald-100/90 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                    }`}
+                  >
+                    {doc.is_active ? 'فعال' : 'غیرفعال'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      h.tap()
+                      openEditModal(doc, 1)
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 border border-white/80 dark:border-slate-700 shadow-xs text-xs font-extrabold flex items-center gap-1 press-scale cursor-pointer touch-manipulation"
+                    title="ویرایش درصد و فرمول سهم"
+                  >
+                    <Edit2 size={13} />
+                    <span>ویرایش</span>
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Live Period Revenue Share Calculator & Settlement Table */}
+      <Card className="p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-2 mb-3.5 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Calculator size={18} className="text-indigo-600 dark:text-indigo-400" />
+            <h2 className="text-sm font-black text-slate-800 dark:text-white">محاسبه و تسویه کارانه بازه</h2>
+          </div>
+          <div className="flex gap-1.5">
+            <Button variant="secondary" size="sm" onClick={() => setShowSharePanel(!showSharePanel)}>
+              {showSharePanel ? (
+                <ChevronUp size={14} className="inline ml-1" />
+              ) : (
+                <ChevronDown size={14} className="inline ml-1" />
+              )}
+              {showSharePanel ? 'بستن' : 'باز کردن'}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={calculateShares}
+              disabled={calculating || doctors.length === 0}
+            >
+              {calculating ? <Spinner size={14} /> : <Calculator size={14} className="inline ml-1" />}
+              بروزرسانی محاسبه
+            </Button>
+          </div>
+        </div>
+
+        {(showSharePanel || staffActiveTab === 'shares') && (
+          <div className="space-y-2.5 mb-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    h.select()
+                    const current = currentDoctorWorkMonth()
+                    setSharePeriodAllTime(false)
+                    setSharePeriodStart(current.start)
+                    setSharePeriodEnd(current.end)
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                    !sharePeriodAllTime
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  ماه جاری شمسی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    h.select()
+                    setSharePeriodAllTime(true)
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                    sharePeriodAllTime
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  کل سوابق
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  h.tap()
+                  navigate('/doctor-shares')
+                }}
+                className="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 cursor-pointer press-scale"
+              >
+                ریز کامل بیمار و دندان ↗
+              </button>
+            </div>
+            {!sharePeriodAllTime && (
+              <div className="flex items-center gap-2">
+                <label className="text-2xs font-medium text-slate-500 shrink-0">بازه:</label>
+                <PersianDateInput value={sharePeriodStart} onChange={setSharePeriodStart} className="flex-1" />
+                <span className="text-slate-400 text-xs">تا</span>
+                <PersianDateInput value={sharePeriodEnd} onChange={setSharePeriodEnd} className="flex-1" />
+              </div>
+            )}
+          </div>
+        )}
+
+        {(showSharePanel || staffActiveTab === 'shares') && (
+          <div className="bg-indigo-50/70 dark:bg-indigo-950/30 rounded-xl p-3 mb-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            <strong className="text-indigo-700 dark:text-indigo-300">فرمول محاسبه:</strong> سود خالص = کل کارکرد درمان‌های تکمیل‌شده پزشک − کل هزینه لابراتوار آن پزشک
+            <br />
+            سهم پزشک = سود خالص × (درصد سهم ÷ ۱۰۰) — مستقل از دریافت نقدی/قسطی بیمار (تفکیک دفتر کارکرد از وصولی)
+          </div>
+        )}
+
+        {doctors.length === 0 ? null : (showSharePanel || staffActiveTab === 'shares') && shareResults.length > 0 ? (
         <div className="space-y-3">
           {shareResults
             .filter((result) => result.unpricedTreatmentCount > 0)
             .map((result) => (
-              <p key={result.doctorId} role="alert" className="text-xs text-error-600">
+              <p key={`unpriced-${result.doctorId}`} role="alert" className="text-xs text-error-600 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl p-2.5">
                 {result.doctorName}: {formatNumber(result.unpricedTreatmentCount)} درمان انجام‌شده قیمت معتبر ندارد و در
                 کارکرد محاسبه نشده است. مبلغ نهایی این درمان‌ها را تکمیل کنید.
               </p>
+            ))}
+          {shareResults
+            .filter((result) => result.pendingTreatmentCount > 0)
+            .map((result) => (
+              <div
+                key={`pending-${result.doctorId}`}
+                className="flex items-center justify-between gap-2 flex-wrap text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-2.5"
+              >
+                <span>
+                  <strong>{result.doctorName}:</strong> {formatNumber(result.pendingTreatmentCount)} درمان در حال انجام/برنامه‌ریزی به ارزش{' '}
+                  <strong>{formatCurrency(result.pendingTreatmentTotal)} ت</strong> هنوز تکمیل نشده و پس از تکمیل به سهم اضافه می‌شود.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/treatments', { state: { doctorFilter: result.doctorName } })}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[11px] cursor-pointer"
+                >
+                  مشاهده درمان‌ها
+                </button>
+              </div>
+            ))}
+          {shareResults
+            .filter((result) => result.totalProduction === 0 && result.attributedPaymentTotal > 0)
+            .map((result) => (
+              <div
+                key={`payments-${result.doctorId}`}
+                className="flex items-center justify-between gap-2 flex-wrap text-xs text-sky-900 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded-xl p-3 leading-relaxed"
+              >
+                <span>
+                  <strong>{result.doctorName}:</strong> در این بازه{' '}
+                  <strong>{formatCurrency(result.attributedPaymentTotal)} ت</strong> پرداخت ({formatNumber(result.attributedPaymentCount)} فقره) به نام این پزشک در بخش مالی ثبت شده، اما هیچ <strong>درمان تکمیل‌شده‌ای</strong> در این بازه ثبت نشده است. طبق استاندارد حسابداری کلینیک، سهم پزشک فقط از درمان‌های تکمیل‌شده محاسبه می‌شود.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/treatments', { state: { doctorFilter: result.doctorName } })}
+                  className="px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                >
+                  ثبت یا تکمیل درمان
+                </button>
+              </div>
             ))}
           {/* Summary */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1052,59 +1332,59 @@ export default function Staff() {
           </div>
 
           {/* Per-doctor breakdown */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <div className="overflow-x-auto -mx-1 px-1">
+            <table className="w-full text-[11.5px] sm:text-xs">
               <thead>
-                <tr className="text-xs text-slate-500 border-b border-slate-200">
-                  <th className="text-right py-2 px-2">پزشک</th>
-                  <th className="text-right py-2 px-2">کارکرد</th>
-                  <th className="text-right py-2 px-2">لابراتوار</th>
-                  <th className="text-right py-2 px-2">سود خالص</th>
-                  <th className="text-right py-2 px-2">فرمول</th>
-                  <th className="text-right py-2 px-2">سهم پزشک</th>
-                  <th className="text-right py-2 px-2">مانده تسویه</th>
-                  <th className="text-right py-2 px-2">عملیات</th>
+                <tr className="text-[11px] text-slate-500 border-b border-slate-200/80">
+                  <th className="text-right py-2 px-2 whitespace-nowrap">پزشک</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">کارکرد</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">لابراتوار</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">سود خالص</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">فرمول</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">سهم پزشک</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">مانده تسویه</th>
+                  <th className="text-right py-2 px-2 whitespace-nowrap">عملیات</th>
                 </tr>
               </thead>
               <tbody>
                 {shareResults.map((r) => (
-                  <tr key={r.doctorId} className="border-b border-slate-100 hover:bg-slate-50">
-                    <td className="py-2 px-2 font-medium text-slate-800">
+                  <tr key={r.doctorId} className="border-b border-slate-100/80 hover:bg-white/50">
+                    <td className="py-2 px-2 font-medium text-slate-800 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => {
                           h.tap()
                           navigate('/treatments', { state: { doctorFilter: r.doctorName } })
                         }}
-                        className="hover:text-primary-600 dark:hover:text-primary-400 font-bold transition-colors text-right"
+                        className="hover:text-primary-600 dark:hover:text-primary-400 font-bold transition-colors text-right whitespace-nowrap"
                         title="مشاهده درمان‌های ثبت‌شده این پزشک"
                       >
                         {r.doctorName}
                       </button>
                     </td>
-                    <td className="py-2 px-2 text-slate-600">{formatCurrency(r.totalProduction)} ت</td>
-                    <td className="py-2 px-2 text-error-600">{formatCurrency(r.totalLabCost)} ت</td>
-                    <td className="py-2 px-2 text-success-600 font-medium">{formatCurrency(r.netProduction)} ت</td>
-                    <td className="py-2 px-2 text-xs text-slate-500">
+                    <td className="py-2 px-2 text-slate-600 whitespace-nowrap tabular-nums">{formatCurrency(r.totalProduction)} ت</td>
+                    <td className="py-2 px-2 text-error-600 whitespace-nowrap tabular-nums">{formatCurrency(r.totalLabCost)} ت</td>
+                    <td className="py-2 px-2 text-success-600 font-medium whitespace-nowrap tabular-nums">{formatCurrency(r.netProduction)} ت</td>
+                    <td className="py-2 px-2 text-[11px] text-slate-500 whitespace-nowrap">
                       {r.shareType === 'net_split'
                         ? `خالص × ${toPersianDigits(r.sharePercentage)}٪`
                         : r.shareType === 'percentage'
                           ? `کارکرد × ${toPersianDigits(r.sharePercentage)}٪`
                           : 'مبلغ ثابت'}
                     </td>
-                    <td className="py-2 px-2 font-bold text-primary-700">{formatCurrency(r.shareAmount)} ت</td>
-                    <td className="py-2 px-2 text-xs">
+                    <td className="py-2 px-2 font-bold text-primary-700 whitespace-nowrap tabular-nums">{formatCurrency(r.shareAmount)} ت</td>
+                    <td className="py-2 px-2 text-[11px] whitespace-nowrap">
                       {r.settlementSummary.isPeriodClosed ? (
                         <Badge color="slate">دوره بسته شده</Badge>
                       ) : r.settlementSummary.isFullySettled ? (
                         <Badge color="success">تسویه کامل</Badge>
                       ) : (
-                        <span className="font-bold text-amber-700">
+                        <span className="font-bold text-amber-700 tabular-nums">
                           {formatCurrency(r.settlementSummary.unpaidBalance)} ت
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-2">
+                    <td className="py-2 px-2 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <Button
                           size="sm"
@@ -1131,18 +1411,19 @@ export default function Staff() {
             </table>
           </div>
         </div>
-      ) : showSharePanel ? (
+      ) : showSharePanel || staffActiveTab === 'shares' ? (
         <EmptyState
           icon={<Calculator size={56} />}
-          title="هنوز محاسبه نشده است"
-          description="روی دکمه «محاسبه سهم» کلیک کنید"
+          title="در حال محاسبه سهم‌بندی..."
+          description="روی دکمه «بروزرسانی محاسبه» کلیک کنید"
         />
       ) : (
         <p className="text-sm text-slate-500">
-          {formatNumber(doctors.length)} پزشک ثبت شده است. برای مشاهده سهم‌بندی، پنل را باز کنید.
+          {formatNumber(doctors.length)} پزشک ثبت شده است. برای مشاهده محاسبه کارانه بازه، پنل را باز کنید.
         </p>
       )}
-    </Card>
+      </Card>
+    </div>
   )
 
   return (
@@ -1348,6 +1629,8 @@ export default function Staff() {
       {/* Revenue Share Panel shown immediately when '٪ سهم‌بندی' tab is active */}
       {staffActiveTab === 'shares' && revenueShareCard}
 
+      {staffActiveTab !== 'shares' && (
+      <>
       <div data-testid="floot-staff-pills">
         <EnterpriseChipToolbar
           paletteOffset={4}
@@ -1685,7 +1968,7 @@ export default function Staff() {
                     <div
                       key={s.id}
                       data-testid="floot-staff-card"
-                      className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs hover:shadow-md transition-all flex items-center justify-between gap-3"
+                      className="glass-card p-4 transition-all flex items-center justify-between gap-3"
                     >
                       {/* Right side: Squircle avatar + Details */}
                       <div className="flex items-center gap-3 min-w-0">
@@ -1694,58 +1977,62 @@ export default function Staff() {
                         >
                           {initialLetter}
                         </div>
-                        <div className="min-w-0 space-y-1">
+                        <div className="min-w-0 space-y-1 text-right">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-black text-sm text-slate-800 dark:text-slate-100 truncate">
+                            <span className="font-black text-[15px] text-slate-900 dark:text-white truncate">
                               {s.full_name}
                             </span>
-                            <span className="text-emerald-500">
-                              <UserCheck size={15} />
-                            </span>
-                            {isDoctor ? (
-                              <span className="text-purple-500">
+                            {isDoctor && (
+                              <span className="text-indigo-500">
                                 <Stethoscope size={15} />
                               </span>
-                            ) : (
-                              <span className="text-slate-400">
-                                <Users size={15} />
+                            )}
+                            {s.is_active && (
+                              <span className="text-emerald-500">
+                                <UserCheck size={15} />
                               </span>
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="px-2.5 py-0.5 rounded-full text-2xs font-bold bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300">
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100/90 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
                               {meta.label}
                             </span>
                             {isDoctor && (
-                              <span className="px-2.5 py-0.5 rounded-full text-2xs font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                                {typeof (s as { commission_percentage?: number | null }).commission_percentage === 'number' &&
-                                (s as { commission_percentage?: number | null }).commission_percentage! > 0
-                                  ? `${toPersianDigits((s as { commission_percentage?: number | null }).commission_percentage!)}٪ سهم`
-                                  : 'سهم‌بندی پزشک'}
-                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  h.tap()
+                                  openEditModal(s, 1)
+                                }}
+                                className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100/90 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200/80 transition-colors cursor-pointer"
+                                title="ویرایش سهم پزشک"
+                              >
+                                {formatDoctorShareLabel(s)}
+                              </button>
                             )}
                             {s.is_clinic_owner && (
-                              <span className="px-2.5 py-0.5 rounded-full text-2xs font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100/90 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
                                 مالک
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-slate-400 font-mono flex items-center gap-1" dir="ltr">
+                          <div className="text-xs text-slate-500 dark:text-slate-400 font-mono flex items-center gap-1.5" dir="ltr">
+                            <Phone size={12} className="text-slate-400" />
                             <span>{s.phone ? toPersianDigits(s.phone) : '—'}</span>
-                            <span>📞</span>
                           </div>
                         </div>
                       </div>
 
-                      {/* Left side: Action buttons matching Photo 8 */}
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Left side: Stacked Action buttons matching Bolt screenshot 001556 */}
+                      <div className="flex flex-col items-stretch gap-1.5 shrink-0 min-w-[72px]">
                         <button
                           type="button"
                           onClick={() => {
                             h.tap()
                             openEditModal(s)
                           }}
-                          className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 font-bold text-xs press-scale cursor-pointer hover:bg-slate-50 transition-colors"
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-white/80 dark:border-slate-700 shadow-xs font-extrabold text-xs press-scale cursor-pointer hover:bg-white transition-colors touch-manipulation"
                         >
                           ویرایش
                         </button>
@@ -1756,7 +2043,7 @@ export default function Staff() {
                               h.warning()
                               handleDelete(s)
                             }}
-                            className="min-h-[44px] px-3.5 py-2 rounded-2xl text-rose-500 hover:text-rose-600 bg-rose-50/50 dark:bg-rose-950/30 border border-rose-200/60 font-bold text-xs press-scale cursor-pointer transition-colors"
+                            className="min-h-[36px] px-3 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 bg-rose-50/95 dark:bg-rose-950/40 border border-rose-100 dark:border-rose-900/50 font-extrabold text-xs press-scale cursor-pointer transition-colors touch-manipulation"
                           >
                             حذف
                           </button>
@@ -1768,7 +2055,7 @@ export default function Staff() {
                               showToast('success', 'پرسنل فعال شد')
                               loadData()
                             }}
-                            className="min-h-[44px] px-3.5 py-2 rounded-2xl text-emerald-600 hover:bg-emerald-50 border border-emerald-200 font-bold text-xs press-scale cursor-pointer transition-colors"
+                            className="min-h-[36px] px-3 py-1.5 rounded-xl text-emerald-700 bg-emerald-50/95 border border-emerald-200 font-extrabold text-xs press-scale cursor-pointer transition-colors touch-manipulation"
                           >
                             فعال‌سازی
                           </button>
@@ -1824,8 +2111,8 @@ export default function Staff() {
           </Card>
         </div>
       )}
-
-      {staffActiveTab !== 'shares' && revenueShareCard}
+      </>
+      )}
 
       {/* Audit Trail & Security Panel (HIPAA & Clinical Audit) */}
       <Card className="p-5 border-slate-200/80">
@@ -2004,6 +2291,17 @@ export default function Staff() {
                   placeholder="مثلا: دکتر مریم احمدی"
                 />
                 <Select label="نقش" value={formData.role} onChange={handleRoleChange} options={staffRoles} />
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.is_doctor}
+                    onChange={(e) => setFormData({ ...formData, is_doctor: e.target.checked })}
+                    className="w-4 h-4 rounded accent-indigo-600"
+                  />
+                  <span className="text-sm text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                    <Stethoscope size={14} className="text-indigo-500" /> این همکار پزشک است (فعال‌سازی سهم‌بندی و کارانه)
+                  </span>
+                </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"

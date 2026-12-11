@@ -24,6 +24,8 @@ export interface BasketItem {
   unitPrice: number
   quantity: number
   discount: number
+  /** وضعیت درمان در ثبت دسته‌ای (برنامه‌ریزی، در حال انجام یا تکمیل‌شده) */
+  status?: 'planned' | 'in_progress' | 'completed'
 }
 
 /** جمع یک قلم پس از تخفیف — هرگز منفی نمی‌شود */
@@ -57,6 +59,47 @@ export function findDuplicate(items: BasketItem[], candidate: Omit<BasketItem, '
       (i) => i.toothNumber.trim() === candidate.toothNumber.trim() && i.procedureCode === candidate.procedureCode
     ) ?? null
   )
+}
+
+/**
+ * افزودن یک رویه روی چندین دندان (یا به صورت عمومی بدون شماره دندان) به سبد درمان.
+ * هر دندان انتخاب‌شده به یک ردیف مجزای استاندارد با وضعیت انتخابی تبدیل می‌شود تا
+ * پزشک بتواند چند دندان و چند کار متفاوت را یک‌جا در یک ویزیت ثبت کند.
+ */
+export function buildMultiToothBasketItems(
+  teeth: string[],
+  proc: { code: string; name: string; defaultPrice?: number | null },
+  status: 'planned' | 'in_progress' | 'completed' = 'planned',
+  existing: BasketItem[] = []
+): { added: BasketItem[]; skippedDuplicates: string[] } {
+  const normalizedTeeth = Array.from(
+    new Set(teeth.map((t) => String(t || '').trim()).filter(Boolean))
+  )
+  const targetTeeth = normalizedTeeth.length > 0 ? normalizedTeeth : ['']
+  const added: BasketItem[] = []
+  const skippedDuplicates: string[] = []
+  const running = [...existing]
+
+  for (const toothNumber of targetTeeth) {
+    const candidate: Omit<BasketItem, 'tempId'> = {
+      toothNumber,
+      procedureCode: proc.code,
+      procedureName: proc.name,
+      unitPrice: Number(proc.defaultPrice) || 0,
+      quantity: 1,
+      discount: 0,
+      status,
+    }
+    if (findDuplicate(running, candidate)) {
+      skippedDuplicates.push(toothNumber || 'عمومی')
+      continue
+    }
+    const created: BasketItem = { ...candidate, tempId: makeTempId() }
+    added.push(created)
+    running.push(created)
+  }
+
+  return { added, skippedDuplicates }
 }
 
 /**

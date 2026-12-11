@@ -144,9 +144,8 @@ import {
   itemTotal,
   basketTotal,
   distinctTeeth,
-  findDuplicate,
+  buildMultiToothBasketItems,
   validateBasket,
-  makeTempId,
   type BasketItem,
 } from '../lib/bulkTreatment'
 import { getChainedNextSteps, ClinicalNextStepRecommendation } from '../lib/clinicalChains'
@@ -331,19 +330,27 @@ export default function Treatments() {
   const [bulkModalOpen, setBulkModalOpen] = useState(false)
   const [bulkEncounterId, setBulkEncounterId] = useState<string | null>(null)
   const [bulkPatientId, setBulkPatientId] = useState<string | null>(null)
+  const [bulkDoctorId, setBulkDoctorId] = useState<string | null>(null)
   const [basket, setBasket] = useState<BasketItem[]>([])
   const [savingBulk, setSavingBulk] = useState(false)
-  const [bulkTooth, setBulkTooth] = useState('')
+  const [bulkTeeth, setBulkTeeth] = useState<string[]>([])
   const [bulkProcedureCode, setBulkProcedureCode] = useState('')
+  const [bulkStatus, setBulkStatus] = useState<'planned' | 'in_progress' | 'completed'>('completed')
 
-  const openBulkModal = (encId: string, patId: string) => {
+  const openBulkModal = (encId: string, patId: string, docId?: string | null) => {
     h.tap()
     setBulkEncounterId(encId)
     setBulkPatientId(patId)
+    setBulkDoctorId(docId ?? detailEnc?.doctor_id ?? null)
     setBasket([])
-    setBulkTooth(lastSelectedTooth)
+    setBulkTeeth(lastSelectedTooth ? [lastSelectedTooth] : [])
     setBulkProcedureCode('')
+    setBulkStatus('completed')
     setBulkModalOpen(true)
+  }
+
+  const toggleBulkTooth = (fdi: string) => {
+    setBulkTeeth((prev) => (prev.includes(fdi) ? prev.filter((t) => t !== fdi) : [...prev, fdi]))
   }
 
   const addToBasket = () => {
@@ -353,26 +360,30 @@ export default function Treatments() {
       return
     }
 
-    const candidate = {
-      toothNumber: bulkTooth,
-      procedureCode: proc.code,
-      procedureName: proc.name,
-      unitPrice: Number(proc.default_price) || 0,
-      quantity: 1,
-      discount: 0,
-    }
+    const { added, skippedDuplicates } = buildMultiToothBasketItems(
+      bulkTeeth,
+      { code: proc.code, name: proc.name, defaultPrice: Number(proc.default_price) || 0 },
+      bulkStatus,
+      basket
+    )
 
-    // Duplicates are flagged, not blocked: two fillings on one tooth at
-    // different surfaces is legitimate, but double-tapping the same
-    // procedure by accident is also common. Tell the user, let them decide.
-    if (findDuplicate(basket, candidate)) {
-      showToast('error', `«${proc.name}» برای این دندان از قبل در سبد هست`)
+    if (added.length === 0) {
+      showToast('error', `«${proc.name}» برای دندان‌های انتخاب‌شده از قبل در سبد هست`)
       return
     }
 
     h.select()
-    setBasket((prev) => [...prev, { ...candidate, tempId: makeTempId() }])
+    setBasket((prev) => [...prev, ...added])
     setBulkProcedureCode('')
+    setBulkTeeth([])
+    if (skippedDuplicates.length > 0) {
+      showToast(
+        'info',
+        `${toPersianDigits(added.length)} ردیف اضافه شد (${toPersianDigits(skippedDuplicates.length)} مورد تکراری رد شد)`
+      )
+    } else if (added.length > 1) {
+      showToast('success', `«${proc.name}» برای ${toPersianDigits(added.length)} دندان به سبد اضافه شد`)
+    }
   }
 
   const updateBasketItem = (tempId: string, patch: Partial<BasketItem>) => {
@@ -399,12 +410,13 @@ export default function Treatments() {
       // enqueues a sync operation, and keeping insertion order makes the
       // offline sync queue replay in the same order the dentist entered
       // them, which matters when reviewing what happened later.
+      const resolvedDoctorId = bulkDoctorId || detailEnc?.doctor_id || null
       for (const i of basket) {
         const newTreatment = await createTreatment({
           clinic_id: undefined as never,
           encounter_id: bulkEncounterId,
           patient_id: bulkPatientId,
-          doctor_id: detailEnc?.doctor_id ?? null,
+          doctor_id: resolvedDoctorId,
           procedure_code: i.procedureCode || null,
           procedure_name: i.procedureName,
           procedure_category: null,
@@ -414,7 +426,7 @@ export default function Treatments() {
           unit_price: i.unitPrice,
           discount: i.discount,
           total_price: itemTotal(i),
-          status: 'planned',
+          status: i.status || bulkStatus || 'planned',
           notes: null,
         } as never)
 
@@ -422,13 +434,14 @@ export default function Treatments() {
           table_name: 'treatments',
           operation: 'insert',
           record_id: newTreatment.id,
-          summary: `ایجاد درمان دسته‌ای: ${i.procedureName || i.procedureCode}`,
+          summary: `ایجاد درمان چنددندانی/دسته‌ای: ${i.procedureName || i.procedureCode}${i.toothNumber ? ` (دندان ${i.toothNumber})` : ''}`,
         })
       }
 
-      showToast('success', `${toPersianDigits(basket.length)} درمان ثبت شد`)
+      showToast('success', `${toPersianDigits(basket.length)} درمان با موفقیت ثبت شد`)
       setBulkModalOpen(false)
       setBasket([])
+      setBulkTeeth([])
 
       if (bulkEncounterId) await syncEncounterTotal(bulkEncounterId)
       await loadData()
@@ -849,11 +862,11 @@ export default function Treatments() {
   // labels. Was previously wired to the exact same function for both,
   // which is exactly the bug reported: tapping "ویزیت" landed on
   // "شروع درمان"'s screen instead of the chart it's actually meant for.
-  const [quickModalMode, setQuickModalMode] = useState<'treatment' | 'visit'>('treatment')
+  const [quickModalMode, setQuickModalMode] = useState<'treatment' | 'bulk' | 'visit'>('treatment')
 
-  const openQuickTreatModal = () => {
+  const openQuickTreatModal = (mode: 'treatment' | 'bulk' | 'visit' = 'treatment') => {
     h.tap()
-    setQuickModalMode('treatment')
+    setQuickModalMode(mode)
     setQuickTreatPatientId('')
     setQuickTreatDoctorId('')
     setQuickTreatAttempted(false)
@@ -861,12 +874,7 @@ export default function Treatments() {
   }
 
   const openQuickVisitModal = () => {
-    h.tap()
-    setQuickModalMode('visit')
-    setQuickTreatPatientId('')
-    setQuickTreatDoctorId('')
-    setQuickTreatAttempted(false)
-    setQuickTreatModalOpen(true)
+    openQuickTreatModal('visit')
   }
 
   // "شروع درمان" and "ویزیت" diverge here, right after the encounter is
@@ -906,6 +914,12 @@ export default function Treatments() {
       chimes.playSuccess()
       setQuickTreatModalOpen(false)
       await loadData()
+      if (quickModalMode === 'bulk') {
+        const records = await fetchToothRecords(quickTreatPatientId)
+        setToothRecords(records)
+        openBulkModal(newEnc.id, quickTreatPatientId, newEnc.doctor_id || quickTreatDoctorId || null)
+        return
+      }
       if (quickModalMode === 'visit') {
         // Re-fetch the just-created encounter fresh, WITH its patient/
         // doctor relations already resolved by fetchEncounters itself,
@@ -1773,28 +1787,41 @@ export default function Treatments() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                h.tap()
+                openQuickTreatModal('bulk')
+              }}
+              className="h-10 min-h-[40px] px-2.5 rounded-2xl bg-white/85 hover:bg-white dark:bg-slate-800 text-violet-700 dark:text-violet-300 border border-violet-200/70 dark:border-violet-800/60 flex items-center gap-1 text-[11px] font-extrabold transition-all press-scale cursor-pointer touch-manipulation"
+              aria-label="ثبت چنددندانی و چندکاره"
+              title="ثبت هم‌زمان چند دندان و چند کار مختلف"
+            >
+              <Layers size={15} />
+              <span>چنددندانی</span>
+            </button>
+            <button
+              type="button"
               data-testid="dentify-palmer-button"
               onClick={() => {
                 h.tap()
                 setSelectedDentifyPatient(patients[0] || null)
                 setDentifyPalmerModalOpen(true)
               }}
-              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-2xl bg-white/80 hover:bg-white dark:bg-slate-800 text-violet-600 flex items-center justify-center transition-all press-scale cursor-pointer touch-manipulation"
+              className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-2xl bg-white/80 hover:bg-white dark:bg-slate-800 text-violet-600 flex items-center justify-center transition-all press-scale cursor-pointer touch-manipulation"
               aria-label="چارت پالمر"
               title="چارت دندانی پالمر"
             >
-              <Layers size={18} />
+              <Smile size={18} />
             </button>
             <button
               type="button"
               onClick={() => {
                 h.confirm()
-                openQuickTreatModal()
+                openQuickTreatModal('treatment')
               }}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-2xl bg-violet-500 hover:bg-violet-600 active:scale-95 text-white flex items-center justify-center shadow-[0_6px_16px_rgba(139,92,246,0.34)] press-scale cursor-pointer touch-manipulation"
+              className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-2xl bg-violet-500 hover:bg-violet-600 active:scale-95 text-white flex items-center justify-center shadow-[0_6px_16px_rgba(139,92,246,0.34)] press-scale cursor-pointer touch-manipulation"
               aria-label="شروع درمان جدید"
             >
-              <Plus size={22} strokeWidth={2.4} />
+              <Plus size={20} strokeWidth={2.4} />
             </button>
           </div>
         </div>
@@ -2108,9 +2135,19 @@ export default function Treatments() {
                             title={owes ? 'ثبت تسویه بدهی' : 'مشاهده تسویه حساب کامل'}
                             className="bg-white dark:bg-slate-800 min-h-[44px] p-2.5 text-center hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors cursor-pointer"
                           >
-                            <p className="text-2xs text-slate-400">مانده</p>
-                            <p className={`text-xs font-bold mt-0.5 ${owes ? 'text-error-600' : 'text-success-600'}`}>
-                              {formatCurrency(Math.abs(g.finance.balance))}
+                            <p className="text-2xs text-slate-400">
+                              {g.finance.balance < 0 ? 'بستانکار' : owes ? 'مانده بدهی' : 'وضعیت مالی'}
+                            </p>
+                            <p
+                              className={`text-xs font-bold mt-0.5 ${
+                                owes
+                                  ? 'text-error-600'
+                                  : g.finance.balance < 0
+                                    ? 'text-sky-600 dark:text-sky-400'
+                                    : 'text-success-600'
+                              }`}
+                            >
+                              {g.finance.balance === 0 ? 'تسویه' : formatCurrency(Math.abs(g.finance.balance))}
                             </p>
                           </button>
                         </div>
@@ -2811,10 +2848,10 @@ export default function Treatments() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => openBulkModal(detailEnc.id, detailEnc.patient_id)}
+                    onClick={() => openBulkModal(detailEnc.id, detailEnc.patient_id, detailEnc.doctor_id)}
                     className="flex items-center gap-1"
                   >
-                    <Layers size={14} /> ثبت دسته‌ای
+                    <Layers size={14} /> ثبت چنددندانی / دسته‌ای
                   </Button>
                   <Button
                     size="sm"
@@ -3712,43 +3749,101 @@ export default function Treatments() {
       <Modal
         open={quickTreatModalOpen}
         onClose={() => setQuickTreatModalOpen(false)}
-        title={quickModalMode === 'visit' ? 'ویزیت جدید' : 'شروع درمان مستقیم'}
+        title={
+          quickModalMode === 'visit'
+            ? 'ویزیت جدید و چارت دهان'
+            : quickModalMode === 'bulk'
+              ? 'ثبت چنددندانی و چندکاره'
+              : 'شروع درمان مستقیم'
+        }
       >
         <div className="space-y-4 p-1">
-          {/* The two modes were the same white form with one word changed,
-              so nothing on screen told you which one you had opened —
-              and they lead to genuinely different places: a full-mouth
-              survey, or straight into recording one treatment. Each mode
-              now carries its own colour, icon and a line saying what
-              happens when you press the button. */}
+          {/* 3-way mode switcher so dentists can jump directly into single, multi-tooth/multi-procedure, or full-mouth visit */}
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100/90 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
+            {(
+              [
+                { id: 'treatment', label: 'تک‌درمان' },
+                { id: 'bulk', label: 'چند دندان / چند کار' },
+                { id: 'visit', label: 'ویزیت و چارت' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  h.select()
+                  setQuickModalMode(m.id)
+                }}
+                className={`py-2 px-2 rounded-xl text-[11.5px] font-extrabold transition-all cursor-pointer ${
+                  quickModalMode === m.id
+                    ? 'bg-white dark:bg-slate-900 text-violet-700 dark:text-violet-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
           <div
             className={`rounded-2xl p-3.5 border ${
-              quickModalMode === 'visit' ? 'bg-primary-50 border-primary-200' : 'bg-accent-50 border-accent-200'
+              quickModalMode === 'visit'
+                ? 'bg-primary-50 border-primary-200'
+                : quickModalMode === 'bulk'
+                  ? 'bg-violet-50 border-violet-200'
+                  : 'bg-accent-50 border-accent-200'
             }`}
           >
             <div className="flex items-center gap-2 mb-1.5">
               <span
-                className={`w-8 h-8 rounded-xl flex items-center justify-center text-white ${quickModalMode === 'visit' ? 'bg-primary-600' : 'bg-accent-600'}`}
+                className={`w-8 h-8 rounded-xl flex items-center justify-center text-white ${
+                  quickModalMode === 'visit'
+                    ? 'bg-primary-600'
+                    : quickModalMode === 'bulk'
+                      ? 'bg-violet-600'
+                      : 'bg-accent-600'
+                }`}
               >
-                {quickModalMode === 'visit' ? <ClipboardList size={16} /> : <Stethoscope size={16} />}
+                {quickModalMode === 'visit' ? (
+                  <ClipboardList size={16} />
+                ) : quickModalMode === 'bulk' ? (
+                  <Layers size={16} />
+                ) : (
+                  <Stethoscope size={16} />
+                )}
               </span>
-              <p className={`text-sm font-bold ${quickModalMode === 'visit' ? 'text-primary-800' : 'text-accent-800'}`}>
-                {quickModalMode === 'visit' ? 'مرور کامل دهان' : 'ثبت مستقیم یک درمان'}
+              <p
+                className={`text-sm font-bold ${
+                  quickModalMode === 'visit'
+                    ? 'text-primary-800'
+                    : quickModalMode === 'bulk'
+                      ? 'text-violet-800'
+                      : 'text-accent-800'
+                }`}
+              >
+                {quickModalMode === 'visit'
+                  ? 'مرور کامل دهان'
+                  : quickModalMode === 'bulk'
+                    ? 'ثبت هم‌زمان چند دندان و چند کار متفاوت'
+                    : 'ثبت مستقیم یک درمان'}
               </p>
             </div>
             <p
-              className={`text-xs leading-6 ${quickModalMode === 'visit' ? 'text-primary-900/80' : 'text-accent-900/80'}`}
+              className={`text-xs leading-6 ${
+                quickModalMode === 'visit'
+                  ? 'text-primary-900/80'
+                  : quickModalMode === 'bulk'
+                    ? 'text-violet-900/80'
+                    : 'text-accent-900/80'
+              }`}
             >
               {quickModalMode === 'visit'
                 ? 'چارت کامل باز می‌شود تا وضعیت همه‌ی دندان‌ها را مرور کنید و کارهایی که باید انجام شود را جمع کنید.'
-                : 'مستقیم وارد ثبت درمان می‌شوید تا دندان و رویه را ثبت کنید، بدون مرور کل دهان.'}
+                : quickModalMode === 'bulk'
+                  ? 'چند دندان را هم‌زمان روی قوس دندانی لمس کنید، رویه‌های مختلف اضافه کنید و با وضعیت «انجام‌شده» یا «برنامه‌ریزی» یک‌جا ثبت کنید.'
+                  : 'مستقیم وارد ثبت درمان می‌شوید تا دندان و رویه را ثبت کنید، بدون مرور کل دهان.'}
             </p>
           </div>
-          {/* MOD-FIX-027: was a hand-built <Select> — the third patient
-              picker in the app, and the only one that showed neither the
-              file number nor the balance. PatientSelect now carries the
-              clinical chips too, so this is the same picker as the
-              payment, lab, implant and prescription forms. */}
           <PatientSelect
             required
             value={quickTreatPatientId}
@@ -3798,6 +3893,10 @@ export default function Treatments() {
               <>
                 <ClipboardList size={16} /> ورود به چارت دندانی
               </>
+            ) : quickModalMode === 'bulk' ? (
+              <>
+                <Layers size={16} /> ورود به سبد چنددندانی / چندکاره
+              </>
             ) : (
               <>
                 <Stethoscope size={16} /> ورود به ثبت درمان
@@ -3807,18 +3906,12 @@ export default function Treatments() {
         </div>
       </Modal>
 
-      <Modal open={bulkModalOpen} onClose={() => setBulkModalOpen(false)} title="ثبت دسته‌ای طرح درمان" size="full">
+      <Modal open={bulkModalOpen} onClose={() => setBulkModalOpen(false)} title="ثبت چنددندانی و چندکاره (سبد درمان)" size="full">
         <div className="space-y-4">
           <p className="text-xs text-slate-500">
-            دندان و رویه را انتخاب کنید و به سبد اضافه کنید. در پایان همه یک‌جا ثبت می‌شوند.
+            می‌توانید چند دندان را هم‌زمان انتخاب کنید (مثلاً ۱۴، ۱۵، ۱۶) و هر تعداد کار مختلف (عصب‌کشی، ترمیم، روکش، جرم‌گیری و...) به سبد اضافه کرده و یک‌جا ثبت کنید.
           </p>
 
-          {/* Found by querying the live database: none of the existing
-              procedures have a default_price set. Without this notice the
-              basket silently fills prices with zero, validation then
-              blocks saving, and the user has no way to know why. Better
-              to say it up front than to let them build a basket that
-              can't be saved. */}
           {procedures.filter((p) => p.is_active && Number(p.default_price) > 0).length === 0 && (
             <div className="p-3 rounded-xl bg-warning-50 border border-warning-200">
               <p className="text-xs text-warning-800 leading-relaxed">
@@ -3829,7 +3922,44 @@ export default function Treatments() {
           )}
 
           <Card className="p-4 space-y-3">
-            <ToothArchSelect value={bulkTooth} onChange={setBulkTooth} conditions={archConditions} />
+            <ToothArchSelect
+              label="انتخاب یک یا چند دندان (برای درمان عمومی خالی بگذارید)"
+              value={bulkTeeth[0] || ''}
+              onChange={(fdi) => toggleBulkTooth(fdi)}
+              multiSelect
+              selectedValues={bulkTeeth}
+              onToggleMulti={toggleBulkTooth}
+              onClearMulti={() => setBulkTeeth([])}
+              conditions={archConditions}
+            />
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-500">وضعیت پیش‌فرض اقلام:</span>
+              {(
+                [
+                  { id: 'completed', label: 'انجام‌شده (محاسبه در سهم پزشک)' },
+                  { id: 'in_progress', label: 'در حال انجام' },
+                  { id: 'planned', label: 'برنامه‌ریزی (طرح درمان)' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    h.select()
+                    setBulkStatus(st.id)
+                  }}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
+                    bulkStatus === st.id
+                      ? 'bg-violet-600 text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
             <div className="flex items-end gap-2">
               <div className="flex-1">
                 <Select
@@ -3850,14 +3980,15 @@ export default function Treatments() {
                 />
               </div>
               <Button onClick={addToBasket} disabled={!bulkProcedureCode} className="shrink-0 flex items-center gap-1">
-                <Plus size={16} /> افزودن
+                <Plus size={16} />
+                {bulkTeeth.length > 1 ? `افزودن (${toPersianDigits(bulkTeeth.length)} دندان)` : 'افزودن'}
               </Button>
             </div>
           </Card>
 
           {basket.length === 0 ? (
             <Card className="p-6">
-              <EmptyState icon={<Layers size={56} />} title="سبد خالی است" description="اولین درمان را اضافه کنید" />
+              <EmptyState icon={<Layers size={56} />} title="سبد خالی است" description="دندان‌ها و رویه‌های درمانی را انتخاب و به سبد اضافه کنید" />
             </Card>
           ) : (
             <>
@@ -3866,18 +3997,34 @@ export default function Treatments() {
                   <Card key={i.tempId} className="p-3">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-800 truncate">{i.procedureName}</p>
+                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{i.procedureName}</p>
                         <p className="text-xs text-slate-500">
                           {i.toothNumber ? `دندان ${toothLabel(i.toothNumber)}` : 'درمان عمومی'}
                         </p>
                       </div>
-                      <button
-                        onClick={() => removeBasketItem(i.tempId)}
-                        aria-label={`حذف ${i.procedureName} از سبد`}
-                        className="shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-error-600 hover:bg-error-50 transition-all-smooth"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <select
+                          aria-label={`وضعیت ${i.procedureName}`}
+                          value={i.status || bulkStatus}
+                          onChange={(e) =>
+                            updateBasketItem(i.tempId, {
+                              status: e.target.value as 'planned' | 'in_progress' | 'completed',
+                            })
+                          }
+                          className="text-[11px] font-bold rounded-lg px-2 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                        >
+                          <option value="completed">انجام‌شده</option>
+                          <option value="in_progress">در حال انجام</option>
+                          <option value="planned">برنامه‌ریزی</option>
+                        </select>
+                        <button
+                          onClick={() => removeBasketItem(i.tempId)}
+                          aria-label={`حذف ${i.procedureName} از سبد`}
+                          className="shrink-0 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-error-600 hover:bg-error-50 transition-all-smooth"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                       <Input
@@ -3920,7 +4067,7 @@ export default function Treatments() {
                     <Spinner size={16} />
                   ) : (
                     <>
-                      <CheckCircle2 size={16} /> ثبت همه در طرح درمان
+                      <CheckCircle2 size={16} /> ثبت همه ({toPersianDigits(basket.length)} مورد)
                     </>
                   )}
                 </Button>

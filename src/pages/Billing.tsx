@@ -110,8 +110,10 @@ import {
   fetchTreatments,
   fetchImplantCases,
   fetchDoctors,
+  fetchStaff,
   fetchLabOrders,
 } from '../lib/api'
+import { normalizeDoctorIdentityName } from '../lib/doctorName'
 import { buildDoctorShareConfigFromRecord, calculateDoctorShare } from '../lib/doctorShare'
 import { buildDoctorSettlementSummary, type DoctorSettlementEntry } from '../lib/doctorSettlementLedger'
 import {
@@ -146,7 +148,7 @@ import {
   LabOrder,
   Doctor,
 } from '../types'
-import { calcAllPatientBalances } from '../lib/finance'
+import { calcAllPatientBalances, calcClinicCreditTotal, describeFinancialStanding } from '../lib/finance'
 import {
   fetchBillingPatientDirectory,
   projectedPatientBalances,
@@ -253,6 +255,7 @@ export default function Billing() {
   const [treatments, setTreatments] = useState<Treatment[]>([])
   // MOD-FEAT-020: needed to turn a payment's doctor_id into a name.
   const [doctors, setDoctors] = useState<Array<{ id: string; name: string | null } & Partial<Doctor>>>([])
+  const [staffMembers, setStaffMembers] = useState<Array<{ id: string; full_name: string; share_type?: string | null; share_percentage?: number | null; fixed_share_amount?: number | null }>>([])
   const [implantCases, setImplantCases] = useState<ImplantCase[]>([])
   const [cheques, setCheques] = useState<Cheque[]>([])
   const [paymentPlans, setPaymentPlans] = useState<PaymentPlanWithRelations[]>([])
@@ -290,8 +293,9 @@ export default function Billing() {
 
   // Quick filter status pills rail
   const [quickFilter, setQuickFilter] = useState<
-    'all' | 'card' | 'cash' | 'transfer' | 'installment' | 'cheque' | 'debtors'
+    'all' | 'card' | 'cash' | 'transfer' | 'installment' | 'cheque' | 'debtors' | 'creditors'
   >('all')
+  const [balanceFilter, setBalanceFilter] = useState<'all' | 'debtors' | 'creditors'>('all')
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('')
@@ -431,7 +435,7 @@ export default function Billing() {
     setLoading(!initialLoadSettledRef.current)
     setInitialLoadError(false)
     try {
-      const [pays, encs, chqs, plans, pats, exps, trts, implCases, cashSess, docs, labs] = await Promise.all([
+      const [pays, encs, chqs, plans, pats, exps, trts, implCases, cashSess, docs, staffList, labs] = await Promise.all([
         fetchPayments(),
         fetchEncounters(),
         fetchCheques(),
@@ -444,6 +448,7 @@ export default function Billing() {
         fetchImplantCases(),
         fetchCashRegisterSessions(),
         fetchDoctors(),
+        fetchStaff().catch(() => []),
         fetchLabOrders(),
       ])
       if (pats.costs !== null && !(await db.sync_meta.get(`${getActivePrincipal()?.clinic_id}:payments`))) {
@@ -464,6 +469,7 @@ export default function Billing() {
       setTreatments(trts)
       setImplantCases(implCases)
       setDoctors(docs as never)
+      setStaffMembers(staffList || [])
       setCashSessions(cashSess)
       setOpenSession(cashSess.find((s) => s.status === 'open') || null)
       setLabOrders(labs)
@@ -717,6 +723,10 @@ export default function Billing() {
         const bal = patientBalancesMap.get(p.patient_id)?.balance ?? 0
         if (bal <= 0) return false
       }
+      if (quickFilter === 'creditors') {
+        const bal = patientBalancesMap.get(p.patient_id)?.balance ?? 0
+        if (bal >= 0) return false
+      }
 
       if (searchQuery) {
         const name = toEnglishDigits(getPatientName(p.patient_id)).toLowerCase()
@@ -769,13 +779,22 @@ export default function Billing() {
   const chequePagination = useListPagination(filteredCheques)
   const planPagination = useListPagination(paymentPlans)
 
-  // Patient balances list
+  // Patient balances list (debtors + overpaid/credit accounts)
   const patientBalanceList = useMemo(() => {
     return Array.from(stats.patientBalances.entries())
       .map(([patientId, balance]) => ({ patientId, balance }))
       .filter((b) => b.balance > 0)
       .sort((a, b) => b.balance - a.balance)
   }, [stats.patientBalances])
+
+  const patientCreditList = useMemo(() => {
+    return Array.from(stats.patientBalances.entries())
+      .map(([patientId, balance]) => ({ patientId, balance }))
+      .filter((b) => b.balance < 0)
+      .sort((a, b) => a.balance - b.balance)
+  }, [stats.patientBalances])
+
+  const clinicTotalCredit = useMemo(() => calcClinicCreditTotal(patientBalancesMap), [patientBalancesMap])
 
   // Quick maps for clickable Cheque & Installment indicators directly on every Billing card/row
   const patientObligationSummaryMap = useMemo(() => {
@@ -1778,6 +1797,7 @@ export default function Billing() {
           { key: 'installment', label: 'اقساط', count: toPersianDigits(payments.filter((p) => p.payment_method === 'installment').length), icon: <Clock size={14} />, color: 'amber' },
           { key: 'cheque', label: 'چک صیاد', count: toPersianDigits(payments.filter((p) => p.payment_method === 'cheque').length), icon: <FileText size={14} />, color: 'fuchsia' },
           { key: 'debtors', label: 'بدهکاران', count: toPersianDigits(patientBalanceList.length), icon: <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />, color: 'rose' },
+          { key: 'creditors', label: 'بستانکاران', count: toPersianDigits(patientCreditList.length), icon: <span className="w-2 h-2 rounded-full bg-sky-500" />, color: 'sky' },
         ]}
         activeKey={quickFilter}
         onSelect={(key) => {
@@ -1872,47 +1892,49 @@ export default function Billing() {
                 style={{ animationDelay: `${staggerDelay}s` }}
               >
                 <div className="relative z-10 space-y-1.5">
-                  {/* Row 1: Amount + Method/Date on right, Status Badge on left */}
-                  <div className="flex items-center justify-between gap-2 w-full">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  {/* Row 1: Patient + Status Badge, then full readable amount/method/date line */}
+                  <div className="flex items-start justify-between gap-2 w-full">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       <button
                         type="button"
                         onClick={() => {
                           h.tap()
                           navigate(`/patients/${p.patient_id}`, { state: { initialTab: 'payments' } })
                         }}
-                        className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-gradient-to-br from-teal-600 to-emerald-700 text-white font-black text-xs flex items-center justify-center shadow-xs cursor-pointer shrink-0 touch-manipulation"
+                        className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl bg-gradient-to-br from-teal-600 to-emerald-700 text-white font-black text-xs flex items-center justify-center shadow-xs cursor-pointer shrink-0 touch-manipulation"
                         title="مشاهده پرونده مالی بیمار"
                         aria-label={`پرونده مالی ${getPatientName(p.patient_id)}`}
                       >
                         {initials}
                       </button>
                       <div className="min-w-0 flex-1 text-right">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100 shrink-0 whitespace-nowrap">
-                            {getPatientName(p.patient_id)}
-                          </span>
-                          {pat?.file_number && (
-                            <span
-                              className="px-1.5 py-0.5 rounded bg-slate-900 dark:bg-primary-950 text-white dark:text-primary-300 text-2xs font-mono font-bold shrink-0 whitespace-nowrap inline-block [unicode-bidi:isolate]"
-                              dir="ltr"
-                            >
-                              {'\u2066'}#{toPersianDigits(pat.file_number)}{'\u2069'}
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span className="font-extrabold text-[13.5px] sm:text-sm text-slate-900 dark:text-slate-100 truncate">
+                              {getPatientName(p.patient_id)}
                             </span>
-                          )}
+                            {pat?.file_number && (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-900 dark:bg-primary-950 text-white dark:text-primary-300 text-[10px] font-mono font-bold shrink-0 whitespace-nowrap inline-block [unicode-bidi:isolate]"
+                                dir="ltr"
+                              >
+                                {'\u2066'}#{toPersianDigits(pat.file_number)}{'\u2069'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="shrink-0">
+                            <Badge color={statusMeta.color}>{statusMeta.label}</Badge>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-2xs sm:text-xs mt-0.5">
-                          <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0 whitespace-nowrap">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs mt-1">
+                          <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                             {formatCurrency(p.amount)} ت
                           </span>
-                          <span className="text-slate-500 dark:text-slate-400 font-bold shrink-0 whitespace-nowrap">
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold whitespace-nowrap">
                             • {methodMeta.label} • {toJalaliStringPretty(p.payment_date)}
                           </span>
                         </div>
                       </div>
-                    </div>
-                    <div className="shrink-0">
-                      <Badge color={statusMeta.color}>{statusMeta.label}</Badge>
                     </div>
                   </div>
 
@@ -1954,29 +1976,34 @@ export default function Billing() {
                     )
                   })()}
 
-                  {/* Row 2: Red Debt Indicator + Clickable Cheque/Installment Icons + Finance Overview */}
+                  {/* Row 2: Debt / Credit (بستانکار) / Settled Indicator + Clickable Cheque/Installment Icons + Finance Overview */}
                   {(() => {
                     const bal = patientBalancesMap.get(p.patient_id)?.balance ?? 0
+                    const standing = describeFinancialStanding(bal)
                     const obs = patientObligationSummaryMap.get(p.patient_id)
                     const pName = getPatientName(p.patient_id)
                     return (
                       <div
                         className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border ${
-                          bal > 0
+                          standing.status === 'debtor'
                             ? 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200/90 dark:border-rose-900/60'
-                            : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/70 dark:border-emerald-900/50'
+                            : standing.status === 'credit'
+                              ? 'bg-sky-50/90 dark:bg-sky-950/30 border-sky-200/90 dark:border-sky-900/60'
+                              : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200/70 dark:border-emerald-900/50'
                         }`}
                       >
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          {bal > 0 ? (
-                            <span className="text-2xs sm:text-xs font-black text-rose-700 dark:text-rose-300 whitespace-nowrap">
-                              مانده بدهی: {formatCurrency(bal)} ت
-                            </span>
-                          ) : (
-                            <span className="text-2xs sm:text-xs text-emerald-700 dark:text-emerald-400 font-black whitespace-nowrap">
-                              تسویه کامل
-                            </span>
-                          )}
+                          <span
+                            className={`text-[11.5px] sm:text-xs font-extrabold whitespace-nowrap ${
+                              standing.status === 'debtor'
+                                ? 'text-rose-700 dark:text-rose-300'
+                                : standing.status === 'credit'
+                                  ? 'text-sky-700 dark:text-sky-300'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {standing.label}
+                          </span>
                           {obs && obs.activeCheques > 0 && (
                             <button
                               type="button"
@@ -3253,87 +3280,145 @@ export default function Billing() {
     />
   )
 
-  const renderBalancesTab = () => (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-slate-700">مانده حساب بیماران</h3>
-        <Badge color="error">کل: {formatCurrency(stats.outstandingBalance)} ت</Badge>
-      </div>
+  const renderBalancesTab = () => {
+    const displayedBalances =
+      balanceFilter === 'debtors'
+        ? patientBalanceList
+        : balanceFilter === 'creditors'
+          ? patientCreditList
+          : [...patientBalanceList, ...patientCreditList]
 
-      {patientBalanceList.length === 0 ? (
-        <Card className="p-6">
-          <EmptyState
-            icon={<CheckCircle2 size={56} />}
-            title="مطالبات معوقی وجود ندارد"
-            description="همه حساب‌ها تسویه هستند"
-          />
-        </Card>
-      ) : (
-        <div className="space-y-2">
-          {patientBalanceList.map((b, idx) => {
-            const theme = tileThemes[getHashColor(b.patientId)]
-            const staggerDelay = Math.min(idx, 15) * 0.05
-            return (
-              <Card
-                key={b.patientId}
-                className={`p-4 cursor-pointer relative overflow-hidden transition-all duration-300 hover:shadow-xl hover:-translate-y-1 stagger-item bg-gradient-to-br ${theme.bg} ${theme.border}`}
-                style={{ animationDelay: `${staggerDelay}s` }}
-              >
-                <div
-                  className={`absolute -right-16 -top-16 w-32 h-32 rounded-full blur-3xl opacity-20 breathe-slow ${theme.text}`}
-                />
-                <div
-                  className="relative z-10 flex items-center gap-3 focus:outline-none focus:ring-2 focus:ring-primary-400 rounded-lg"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`ثبت پرداخت برای ${getPatientName(b.patientId) || ''}`.trim()}
-                  onClick={() => {
-                    h.tap()
-                    navigate(`/patients/${b.patientId}`, { state: { initialTab: 'payments', openPaymentModal: true } })
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      h.tap()
-                      navigate(`/patients/${b.patientId}`, {
-                        state: { initialTab: 'payments', openPaymentModal: true },
-                      })
-                    }
-                  }}
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-error-50 text-error-600 flex items-center justify-center">
-                      <Wallet size={18} />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="text-sm font-bold text-slate-800">{getPatientName(b.patientId)}</p>
-                        {patientMap.get(b.patientId)?.file_number && (
-                          <span
-                            className="patient-file-badge inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-900 dark:bg-primary-950 text-white dark:text-primary-300 text-2xs font-mono font-bold"
-                            dir="ltr"
-                          >
-                            <FileText size={8} className="text-primary-400" />
-                            <span>{toPersianDigits(patientMap.get(b.patientId)!.file_number!)}</span>
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-error-600 font-medium">کلیک برای تسویه حساب فوری در پرونده</p>
-                    </div>
-                  </div>
-                  <PatientDebtBar
-                    patientId={b.patientId}
-                    balance={{ balance: b.balance, paid: 0, totalCost: 0 }}
-                    variant="compact"
-                  />
-                </div>
-              </Card>
-            )
-          })}
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200">مانده حساب بیماران (بدهکار و بستانکار)</h3>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Badge color="error">مطالبات: {formatCurrency(stats.outstandingBalance)} ت</Badge>
+            {clinicTotalCredit > 0 && (
+              <Badge color="info">اعتبار بستانکاران: {formatCurrency(clinicTotalCredit)} ت</Badge>
+            )}
+          </div>
         </div>
-      )}
-    </div>
-  )
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {(
+            [
+              { key: 'all', label: `همه (${toPersianDigits(patientBalanceList.length + patientCreditList.length)})` },
+              { key: 'debtors', label: `بدهکاران (${toPersianDigits(patientBalanceList.length)})` },
+              { key: 'creditors', label: `بستانکاران (${toPersianDigits(patientCreditList.length)})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => {
+                h.select()
+                setBalanceFilter(f.key)
+              }}
+              className={`px-3 py-1.5 rounded-full text-[11.5px] font-bold transition-all cursor-pointer ${
+                balanceFilter === f.key
+                  ? f.key === 'creditors'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : f.key === 'debtors'
+                      ? 'bg-rose-600 text-white shadow-sm'
+                      : 'bg-teal-600 text-white shadow-sm'
+                  : 'bg-white/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-white/80 dark:border-slate-700'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {displayedBalances.length === 0 ? (
+          <Card className="p-6">
+            <EmptyState
+              icon={<CheckCircle2 size={56} />}
+              title={balanceFilter === 'creditors' ? 'بیمار بستانکاری وجود ندارد' : 'مطالبات معوقی وجود ندارد'}
+              description="همه حساب‌های این دسته تسویه هستند"
+            />
+          </Card>
+        ) : (
+          <div className="space-y-2">
+            {displayedBalances.map((b, idx) => {
+              const theme = tileThemes[getHashColor(b.patientId)]
+              const staggerDelay = Math.min(idx, 15) * 0.05
+              const fullBal = patientBalancesMap.get(b.patientId) || { balance: b.balance, paid: 0, totalCost: 0 }
+              const isCredit = fullBal.balance < 0
+              return (
+                <Card
+                  key={b.patientId}
+                  className={`p-3.5 cursor-pointer relative overflow-hidden transition-all duration-300 hover:shadow-xl hover:-translate-y-0.5 stagger-item bg-gradient-to-br ${theme.bg} ${theme.border}`}
+                  style={{ animationDelay: `${staggerDelay}s` }}
+                >
+                  <div
+                    className={`absolute -right-16 -top-16 w-32 h-32 rounded-full blur-3xl opacity-20 breathe-slow ${theme.text}`}
+                  />
+                  <div
+                    className="relative z-10 flex items-center justify-between gap-3 focus:outline-none focus:ring-2 focus:ring-primary-400 rounded-lg"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`مشاهده پرونده مالی ${getPatientName(b.patientId) || ''}`.trim()}
+                    onClick={() => {
+                      h.tap()
+                      navigate(`/patients/${b.patientId}`, { state: { initialTab: 'payments', openPaymentModal: !isCredit } })
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        h.tap()
+                        navigate(`/patients/${b.patientId}`, {
+                          state: { initialTab: 'payments', openPaymentModal: !isCredit },
+                        })
+                      }
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          isCredit
+                            ? 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-300'
+                            : 'bg-error-50 text-error-600 dark:bg-rose-950/50 dark:text-rose-300'
+                        }`}
+                      >
+                        <Wallet size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-[13.5px] font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                            {getPatientName(b.patientId)}
+                          </p>
+                          {patientMap.get(b.patientId)?.file_number && (
+                            <span
+                              className="patient-file-badge inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-900 dark:bg-primary-950 text-white dark:text-primary-300 text-[10px] font-mono font-bold"
+                              dir="ltr"
+                            >
+                              <FileText size={8} className="text-primary-400" />
+                              <span>{toPersianDigits(patientMap.get(b.patientId)!.file_number!)}</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className={`text-[11px] font-semibold mt-0.5 ${isCredit ? 'text-sky-700 dark:text-sky-300' : 'text-error-600'}`}>
+                          {isCredit
+                            ? `اعتبار (پیش‌پرداخت / اضافه‌پرداخت): ${formatCurrency(Math.abs(fullBal.balance))} ت`
+                            : 'کلیک برای ثبت پرداخت یا تسویه فوری'}
+                        </p>
+                      </div>
+                    </div>
+                    <PatientDebtBar
+                      patientId={b.patientId}
+                      balance={fullBal}
+                      variant="compact"
+                    />
+                  </div>
+                </Card>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   const renderDoctorShareTab = () => {
     let periodError = ''
@@ -3360,10 +3445,28 @@ export default function Billing() {
       const normalizedDoc = l.doctor_id && staffToDoc.has(l.doctor_id) ? staffToDoc.get(l.doctor_id)! : l.doctor_id
       return normalizedDoc !== l.doctor_id ? { ...l, doctor_id: normalizedDoc } : l
     })
+    const staffById = new Map(staffMembers.map((s) => [s.id, s]))
+    const staffByName = new Map(
+      staffMembers
+        .map((s) => [normalizeDoctorIdentityName(s.full_name), s] as const)
+        .filter(([k]) => Boolean(k))
+    )
     const shareCards = periodError
       ? []
       : doctors.map((doc) => {
-          const shareConfig = buildDoctorShareConfigFromRecord(doc)
+          const linkedStaff =
+            (doc.staff_id ? staffById.get(doc.staff_id) : undefined) ||
+            staffByName.get(normalizeDoctorIdentityName(doc.name))
+          const shareConfig = buildDoctorShareConfigFromRecord(
+            doc,
+            linkedStaff
+              ? {
+                  share_type: linkedStaff.share_type,
+                  share_percentage: linkedStaff.share_percentage,
+                  fixed_salary: linkedStaff.fixed_share_amount,
+                }
+              : null
+          )
           const role = shareConfig.role || 'doctor'
           const breakdown = calculateDoctorShare(
             shareConfig,

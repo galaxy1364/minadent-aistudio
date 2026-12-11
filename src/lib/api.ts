@@ -1171,15 +1171,46 @@ export async function createStaff(s: StaffInput): Promise<Staff> {
  * gap for every future create/update, not just a one-time backfill.
  */
 async function syncDoctorRecordForStaff(staff: Staff): Promise<void> {
-  const existing = await db.doctors
+  let existing = await db.doctors
     .where('staff_id')
     .equals(staff.id)
     .and((row) => row.clinic_id === CLINIC_ID)
     .first()
-  if (staff.is_doctor) {
+
+  if (!existing) {
+    const cleanTarget = (staff.full_name || '')
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .replace(/ة/g, 'ه')
+      .replace(/\u200c/g, ' ')
+      .trim()
+      .replace(/^(دکتر\s+)+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleanTarget) {
+      const clinicDocs = await db.doctors.where('clinic_id').equals(CLINIC_ID).toArray()
+      existing = clinicDocs.find((row) => {
+        if (row.staff_id && row.staff_id !== staff.id) return false
+        const rowClean = (row.name || '')
+          .replace(/ي/g, 'ی')
+          .replace(/ك/g, 'ک')
+          .replace(/ة/g, 'ه')
+          .replace(/\u200c/g, ' ')
+          .trim()
+          .replace(/^(دکتر\s+)+/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+        return rowClean === cleanTarget
+      })
+    }
+  }
+
+  const isDoctorStaff = Boolean(staff.is_doctor || staff.role === 'doctor')
+  if (isDoctorStaff) {
     if (existing) {
       const updated: Doctor = {
         ...existing,
+        staff_id: staff.id,
         name: staff.full_name,
         specialty: staff.specialty ?? existing.specialty,
         license_number: staff.license_number ?? existing.license_number,
@@ -1188,6 +1219,7 @@ async function syncDoctorRecordForStaff(staff: Staff): Promise<void> {
       }
       await db.doctors.put(updated)
       await queueOperation('doctors', 'update', existing.id, {
+        staff_id: staff.id,
         name: updated.name,
         specialty: updated.specialty,
         license_number: updated.license_number,

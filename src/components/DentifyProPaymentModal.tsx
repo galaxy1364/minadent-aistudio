@@ -20,7 +20,7 @@ import { toPersianDigits, formatCurrency } from '../lib/persianDate'
 import { clinicLocalDate } from '../lib/clinicDate'
 import { formatDoctorTitle } from '../lib/doctorName'
 import { toothLabel, toothSideLabel, toothQuadrantOf } from '../lib/toothLabel'
-import { calcAllPatientBalances, calcPatientBalance } from '../lib/finance'
+import { calcAllPatientBalances, calcPatientBalance, checkOverpayment } from '../lib/finance'
 import { findDuplicatePayments, duplicateWarning } from '../lib/duplicatePayment'
 import { extractToothFromNotes, stripToothTagFromNotes } from '../lib/paymentAttribution'
 import {
@@ -782,12 +782,29 @@ export function DentifyProPaymentModal({
                   </div>
                 )}
 
-                {preview.currentBalance <= 0 && !editingPayment && (
-                  <div className="flex items-center gap-1.5 mt-1 text-2xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-200/70 dark:border-amber-800/50">
-                    <AlertCircle size={13} className="shrink-0" />
-                    <span>این بیمار بدهی باز ندارد — لطفاً از غیرتکراری بودن پرداخت مطمئن شوید.</span>
-                  </div>
-                )}
+                {(() => {
+                  if (editingPayment) return null
+                  const over = checkOverpayment(preview.enteredAmount, preview.currentBalance)
+                  if (over.excess > 0) {
+                    return (
+                      <div className="flex items-start gap-1.5 mt-1 text-2xs text-sky-900 dark:text-sky-200 bg-sky-50 dark:bg-sky-950/40 px-2.5 py-1.5 rounded-xl border border-sky-200/80 dark:border-sky-800/60 leading-relaxed">
+                        <AlertCircle size={13} className="shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+                        <span>
+                          {over.message} ({toPersianDigits(formatCurrency(over.excess))} تومان اعتبار بستانکار در پرونده ذخیره می‌شود).
+                        </span>
+                      </div>
+                    )
+                  }
+                  if (preview.currentBalance <= 0) {
+                    return (
+                      <div className="flex items-center gap-1.5 mt-1 text-2xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 rounded-xl border border-amber-200/70 dark:border-amber-800/50">
+                        <AlertCircle size={13} className="shrink-0" />
+                        <span>این بیمار بدهی باز ندارد — هر مبلغی ثبت شود به عنوان اعتبار (بستانکار) در پرونده ذخیره می‌شود.</span>
+                      </div>
+                    )
+                  }
+                  return null
+                })()}
 
                 {duplicateMsg && (
                   <div className="flex items-start gap-1.5 mt-1 text-2xs text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-1.5 rounded-xl border border-rose-200/70 dark:border-rose-800/50">

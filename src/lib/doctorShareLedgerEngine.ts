@@ -18,6 +18,7 @@ import type {
   ImplantCostItem,
   LabOrder,
   Patient,
+  Payment,
   Treatment,
 } from '../types'
 import {
@@ -123,6 +124,9 @@ export interface DoctorShareLedgerReport {
   pendingTreatmentsCount: number
   pendingTreatmentsTotal: number
   pendingRows: DoctorShareWorkRow[]
+  /** Completed payments attributed to this doctor in the period (diagnostic only; NEVER mixed into work share) */
+  attributedPaymentsCount: number
+  attributedPaymentsTotal: number
   /** Sum of item-level shares minus unlinked lab share impact — must equal breakdown.finalDoctorShare */
   reconciledTotal: number
   /** Exact reconciliation check: reconciledTotal - breakdown.finalDoctorShare (always 0) */
@@ -149,10 +153,10 @@ export interface ClinicDoctorSharesSummary {
 
 export function describeDoctorFormula(config: DoctorShareConfig): string {
   if (config.role === 'mehdi') {
-    return '۱۰۰٪ خالص (کل کارکرد − هزینه لابراتوار)'
-  }
-  if (config.role === 'mina') {
-    return '۵۰٪ خالص ((کارکرد − قطعات ایمپلنت − لابراتوار) ÷ ۲)'
+    const pct = config.commissionPercent ?? 100
+    return pct === 100
+      ? '۱۰۰٪ خالص (کل کارکرد − هزینه لابراتوار)'
+      : `${pct}٪ خالص (کل کارکرد − هزینه لابراتوار)`
   }
   if (config.shareType === 'fixed') {
     return `مبلغ ثابت قراردادی (${(config.fixedAmount ?? 0).toLocaleString('fa-IR')} ت)`
@@ -160,13 +164,14 @@ export function describeDoctorFormula(config: DoctorShareConfig): string {
   if (config.shareType === 'percentage') {
     return `${config.commissionPercent ?? 50}٪ از کارکرد قابل محاسبه (بدون کسر لابراتوار)`
   }
+  if (config.role === 'mina' && (config.commissionPercent ?? 50) === 50) {
+    return '۵۰٪ خالص ((کارکرد − قطعات ایمپلنت − لابراتوار) ÷ ۲)'
+  }
   return `${config.commissionPercent ?? 50}٪ از خالص (کارکرد − قطعات ایمپلنت − لابراتوار)`
 }
 
 function resolveEffectiveRowPercent(config: DoctorShareConfig, earnedDate: string | null): number {
-  if (config.role === 'mehdi') return 100
-  if (config.role === 'mina') return 50
-  const fallback = config.commissionPercent ?? 50
+  const fallback = config.commissionPercent ?? (config.role === 'mehdi' ? 100 : 50)
   if (!config.agreements || config.agreements.length === 0 || !earnedDate) return fallback
   const sorted = [...config.agreements].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
   let active = sorted[0]
@@ -188,6 +193,7 @@ export function buildClinicDoctorSharesReport(params: {
   implantCases?: ImplantCase[]
   implantCostItems?: ImplantCostItem[]
   encounters?: Encounter[]
+  payments?: Payment[]
   period?: DoctorWorkPeriod
 }): ClinicDoctorSharesSummary {
   const {
@@ -199,6 +205,7 @@ export function buildClinicDoctorSharesReport(params: {
     implantCases = [],
     implantCostItems = [],
     encounters = [],
+    payments = [],
     period,
   } = params
   if (period) validateDoctorWorkPeriod(period)
@@ -365,11 +372,11 @@ export function buildClinicDoctorSharesReport(params: {
       let doctorShareAmount = 0
       if (!isUnpriced) {
         if (config.role === 'mehdi') {
-          doctorShareAmount = netBase
-        } else if (config.role === 'mina') {
-          doctorShareAmount = isImplantPart ? 0 : Math.round(netBase / 2)
+          doctorShareAmount = Math.round((netBase * pct) / 100)
         } else if (config.shareType === 'fixed') {
           doctorShareAmount = 0 // Fixed salary reconciled at period level below
+        } else if (isImplantPart) {
+          doctorShareAmount = 0
         } else {
           doctorShareAmount = Math.round((netBase * pct) / 100)
         }
@@ -651,6 +658,16 @@ export function buildClinicDoctorSharesReport(params: {
     const implantShareTotal = implantRows.reduce((s, r) => s + r.feeAmount, 0)
     const combinedDoctorShare = breakdown.finalDoctorShare + implantShareTotal
 
+    const attributedPayments = payments.filter((p) => {
+      if (p.status !== 'completed') return false
+      const pDoc = canonicalDoctorId((p as Payment & { doctor_id?: string | null }).doctor_id)
+      if (pDoc !== doc.id) return false
+      const pDate = doctorWorkDate(p.payment_date || p.created_at)
+      return inPeriod(pDate)
+    })
+    const attributedPaymentsCount = attributedPayments.length
+    const attributedPaymentsTotal = attributedPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0)
+
     return {
       doctor: doc,
       config,
@@ -669,6 +686,8 @@ export function buildClinicDoctorSharesReport(params: {
       pendingTreatmentsCount,
       pendingTreatmentsTotal,
       pendingRows,
+      attributedPaymentsCount,
+      attributedPaymentsTotal,
       reconciledTotal,
       reconciliationDelta,
     }
